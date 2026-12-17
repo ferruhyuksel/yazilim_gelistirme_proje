@@ -8,14 +8,16 @@ Eğitmenin bir öğrencinin cevaplarını incelediği ve klasik soruları elle p
 - Daha önce puanlanmış cevap tekrar puanlanabilir. Toplam puan her kayıtta güncellenir.
 """
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-    QVBoxLayout, QWidget,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from db import question_bank as qb
+from db import reports
 from db import submissions as sub_db
+from ui.code_widgets import CodeEdit
 from ui.message_box import show_error
 
 
@@ -57,11 +59,13 @@ class AnswerCard(QFrame):
     """Tek bir sorunun kartı. Klasik soruda puanlama kontrollerini içerir."""
 
     saved = Signal()
+    requeued = Signal()
 
-    def __init__(self, answer):
+    def __init__(self, answer, grader=None):
         super().__init__()
         self.setObjectName("card")
         self.answer = answer
+        self.grader = grader
         self.max_points = answer["points"]
 
         title = QLabel(f"Soru {answer['position']}")
@@ -89,6 +93,8 @@ class AnswerCard(QFrame):
 
         if answer["type"] == qb.TYPE_MULTIPLE_CHOICE:
             self._build_choice()
+        elif answer["type"] == qb.TYPE_CODE:
+            self._build_code()
         else:
             self._build_classic()
         self._refresh_status()
@@ -135,6 +141,39 @@ class AnswerCard(QFrame):
             same.setObjectName("statusOk")
             same.setWordWrap(True)
             self.layout_.addWidget(same)
+        self._add_score_controls()
+
+    def _build_code(self):
+        a = self.answer
+        self.layout_.addWidget(_caption("Öğrencinin kodu"))
+        if a["given_answer"] is None:
+            self.layout_.addWidget(_answer_box("Cevap verilmedi", muted=True))
+            self.spin = None
+            return
+        editor = CodeEdit()
+        editor.setReadOnly(True)
+        editor.setPlainText(a["given_answer"])
+        editor.setMinimumHeight(200)
+        editor.setMaximumHeight(360)
+        self.layout_.addWidget(editor)
+        self.layout_.addWidget(_caption("Derleme, test ve karmaşıklık raporu"))
+        browser = QTextBrowser()
+        browser.setHtml(reports.answer_report_html(a))
+        browser.setMinimumHeight(340)
+        self.layout_.addWidget(browser)
+        self._add_score_controls(
+            note="Puan otomatik hesaplandı. İstersen elle değiştirebilirsin."
+            if a["code_status"] in ("done", "manual") else None,
+            allow_requeue=True,
+        )
+
+    def _add_score_controls(self, note=None, allow_requeue=False):
+        a = self.answer
+        if note:
+            label = QLabel(note)
+            label.setObjectName("statusOk")
+            label.setWordWrap(True)
+            self.layout_.addWidget(label)
 
         self.spin = QDoubleSpinBox()
         self.spin.setRange(0, self.max_points)
@@ -159,12 +198,39 @@ class AnswerCard(QFrame):
         row.addSpacing(12)
         row.addWidget(full_btn)
         row.addWidget(zero_btn)
+        if allow_requeue and self.grader is not None:
+            again_btn = _button("Yeniden değerlendir")
+            again_btn.setToolTip("Kodu yeniden derleyip test eder, karmaşıklığı tekrar ölçer")
+            again_btn.clicked.connect(self._requeue)
+            row.addSpacing(12)
+            row.addWidget(again_btn)
         row.addStretch()
         self.layout_.addSpacing(4)
         self.layout_.addLayout(row)
 
+    def _requeue(self):
+        try:
+            sub_db.requeue_code_answer(self.answer["answer_id"])
+        except ValueError as e:
+            show_error(self, "Yeniden değerlendirilemedi", str(e))
+            return
+        self.grader.enqueue(self.answer["answer_id"])
+        self.requeued.emit()
+
     def _refresh_status(self):
         a = self.answer
+        if a["type"] == qb.TYPE_CODE:
+            if a["given_answer"] is None:
+                self._set_status("Boş   0 puan", "countLabel")
+            elif a["code_status"] == "pending":
+                self._set_status("Değerlendiriliyor...", "statusPending")
+            elif a["code_status"] == "error":
+                self._set_status("Otomatik değerlendirme yapılamadı, elle puanla", "errorText")
+            elif a["code_status"] == "manual":
+                self._set_status(f"Elle puanlandı   {a['score']:g} / {self.max_points:g}", "statusOk")
+            else:
+                self._set_status(f"Otomatik puan   {a['score']:g} / {self.max_points:g}", "statusOk")
+            return
         if a["type"] == qb.TYPE_MULTIPLE_CHOICE:
             if a["is_correct"]:
                 self._set_status(f"Doğru   {a['score']:g} puan", "statusOk")
@@ -193,6 +259,8 @@ class AnswerCard(QFrame):
         self.answer["score"] = round(float(points), 2)
         self.answer["graded"] = True
         self.answer["graded_at"] = "elle"   # yalnızca 'boş değil' bilgisi kullanılır
+        if self.answer["type"] == qb.TYPE_CODE:
+            self.answer["code_status"] = "manual"
         self.answer["is_correct"] = self.answer["score"] >= self.max_points
         self.spin.setValue(self.answer["score"])
         self._refresh_status()
@@ -200,13 +268,15 @@ class AnswerCard(QFrame):
 
 
 class GradingDialog(QDialog):
-    def __init__(self, submission, exam_title, parent=None):
-        """submission: db.submissions.list_submissions() satırı."""
+    def __init__(self, submission, exam_title, parent=None, grader=None):
+        """submission: db.submissions.list_submissions() satırı. grader: server.grading.GradingWorker
+        (varsa kod cevapları 'Yeniden değerlendir' ile sıraya alınabilir)."""
         super().__init__(parent)
         self.submission_id = submission["id"]
+        self.grader = grader
         self.changed = False   # çağıran taraf, puan değiştiyse listeyi yeniler
         self.setWindowTitle(f"Cevaplar: {submission['full_name']}")
-        self.resize(980, 780)
+        self.resize(1040, 820)
         self.setMinimumSize(800, 560)
 
         heading = QLabel(submission["full_name"])
@@ -231,18 +301,14 @@ class GradingDialog(QDialog):
         top.addLayout(right)
 
         content = QWidget()
-        cards = QVBoxLayout(content)
-        cards.setContentsMargins(0, 0, 10, 0)
-        cards.setSpacing(16)
-        for answer in sub_db.get_submission_answers(self.submission_id):
-            card = AnswerCard(answer)
-            card.saved.connect(self._on_saved)
-            cards.addWidget(card)
-        cards.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setWidget(content)
+        self.cards_layout = QVBoxLayout(content)
+        self.cards_layout.setContentsMargins(0, 0, 10, 0)
+        self.cards_layout.setSpacing(16)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setWidget(content)
+        scroll = self.scroll
 
         close_btn = _button("Kapat", "primary")
         close_btn.clicked.connect(self.accept)
@@ -257,7 +323,44 @@ class GradingDialog(QDialog):
         layout.addWidget(scroll, stretch=1)
         layout.addLayout(footer)
 
+        self._cards = []
+        self._build_cards()
         self._refresh_totals()
+        # Kod cevapları arka planda değerlendirilirken sonuçlar kendiliğinden güncellenir
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._poll_evaluating)
+        self._timer.start(2500)
+
+    def _build_cards(self):
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().setParent(None)
+                item.widget().deleteLater()
+        self._cards = []
+        for answer in sub_db.get_submission_answers(self.submission_id):
+            card = AnswerCard(answer, self.grader)
+            card.saved.connect(self._on_saved)
+            card.requeued.connect(self._rebuild)
+            self.cards_layout.addWidget(card)
+            self._cards.append(card)
+        self.cards_layout.addStretch()
+
+    def _rebuild(self):
+        bar = self.scroll.verticalScrollBar()
+        position = bar.value()
+        self._build_cards()
+        self._refresh_totals()
+        self.changed = True
+        QTimer.singleShot(0, lambda: bar.setValue(position))
+
+    def _poll_evaluating(self):
+        if any(c.answer.get("code_status") == "pending" for c in self._cards):
+            fresh = {a["answer_id"]: a for a in sub_db.get_submission_answers(self.submission_id)}
+            if any(fresh[c.answer["answer_id"]]["code_status"] != "pending" for c in self._cards
+                   if c.answer.get("code_status") == "pending"):
+                self._rebuild()
 
     def _on_saved(self):
         self.changed = True
@@ -268,7 +371,9 @@ class GradingDialog(QDialog):
         self.total_label.setText(f"{info['total_score']:g} / {info['max_score']:g}")
         if info["pending_count"]:
             self.pending_label.setObjectName("statusPending")
-            self.pending_label.setText(f"{info['pending_count']} cevap puanlanmayı bekliyor")
+            self.pending_label.setText(
+                f"{info['evaluating_count']} kod cevabı değerlendiriliyor" if info["evaluating_count"]
+                else f"{info['pending_count']} cevap puanlanmayı bekliyor")
         else:
             self.pending_label.setObjectName("statusOk")
             self.pending_label.setText("Tüm cevaplar puanlandı")

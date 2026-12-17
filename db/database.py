@@ -52,7 +52,26 @@ CREATE TABLE IF NOT EXISTS questions (
     answer_key     TEXT,
     default_points REAL    NOT NULL DEFAULT 10,
     created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    created_at     TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at     TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    -- yalnızca 'code' (C programlama) soruları için:
+    expected_time  TEXT,                      -- beklenen zaman karmaşıklığı, örn. 'O(n)'
+    expected_space TEXT,                      -- beklenen yer karmaşıklığı
+    size_kind      TEXT,                      -- analiz girdi türü: none | n | array | string
+    w_correct      REAL    NOT NULL DEFAULT 70,   -- puan ağırlıkları (yüzde, toplam 100)
+    w_time         REAL    NOT NULL DEFAULT 15,
+    w_space        REAL    NOT NULL DEFAULT 15,
+    starter_code   TEXT                       -- öğrenci editöründe başlangıç kodu
+);
+
+-- Kod sorularının test senaryoları. is_sample=1 olanlar öğrenciye (girdi + beklenen
+-- çıktı olarak) gösterilir, diğerleri gizlidir: öğrenci yalnızca geçti/kaldı görür.
+CREATE TABLE IF NOT EXISTS test_cases (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id     INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    input           TEXT    NOT NULL DEFAULT '',
+    expected_output TEXT    NOT NULL DEFAULT '',
+    is_sample       INTEGER NOT NULL DEFAULT 0,
+    position        INTEGER NOT NULL DEFAULT 0
 );
 
 -- status: 'draft' | 'published' | 'closed'
@@ -94,7 +113,18 @@ CREATE TABLE IF NOT EXISTS answers (
     is_correct    INTEGER NOT NULL DEFAULT 0,
     -- graded = 0: eğitmenin elle puanlaması bekleniyor (dolu klasik cevaplar)
     graded        INTEGER NOT NULL DEFAULT 1,
-    graded_at     TEXT
+    graded_at     TEXT,
+    -- yalnızca kod cevapları için (_migrate eski veritabanlarına da ekler):
+    code_status   TEXT,      -- NULL | 'pending' (değerlendiriliyor) | 'done' | 'error'
+    code_report   TEXT,      -- derleme + test + karmaşıklık raporu (JSON)
+    tests_passed  INTEGER,
+    tests_total   INTEGER,
+    time_class    TEXT,      -- ölçülen zaman karmaşıklığı
+    space_class   TEXT,      -- ölçülen yer karmaşıklığı
+    exec_ms       REAL,      -- en uzun test çalışma süresi
+    peak_kb       REAL,      -- en yüksek bellek
+    claim_time    TEXT,      -- öğrencinin kendi beyan ettiği zaman karmaşıklığı
+    claim_space   TEXT       -- öğrencinin beyan ettiği yer karmaşıklığı
 );
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -129,6 +159,23 @@ def _migrate(conn):
         conn.execute("ALTER TABLE answers ADD COLUMN graded INTEGER NOT NULL DEFAULT 1")
     if "graded_at" not in columns:
         conn.execute("ALTER TABLE answers ADD COLUMN graded_at TEXT")
+    for name, ddl in (
+        ("code_status", "TEXT"), ("code_report", "TEXT"), ("tests_passed", "INTEGER"),
+        ("tests_total", "INTEGER"), ("time_class", "TEXT"), ("space_class", "TEXT"),
+        ("exec_ms", "REAL"), ("peak_kb", "REAL"), ("claim_time", "TEXT"),
+        ("claim_space", "TEXT"),
+    ):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE answers ADD COLUMN {name} {ddl}")
+
+    qcolumns = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
+    for name, ddl in (
+        ("expected_time", "TEXT"), ("expected_space", "TEXT"), ("size_kind", "TEXT"),
+        ("w_correct", "REAL NOT NULL DEFAULT 70"), ("w_time", "REAL NOT NULL DEFAULT 15"),
+        ("w_space", "REAL NOT NULL DEFAULT 15"), ("starter_code", "TEXT"),
+    ):
+        if name not in qcolumns:
+            conn.execute(f"ALTER TABLE questions ADD COLUMN {name} {ddl}")
 
 
 def init_db():

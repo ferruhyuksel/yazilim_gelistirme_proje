@@ -40,8 +40,8 @@ class LogView(QWidget):
         self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         self.text.setStyleSheet("QPlainTextEdit { font-size: 13px; }")
 
-        hint = QLabel("Kabul edilen ve reddedilen tüm gönderimler, zaman damgasıyla "
-                      "(GONDERIM / REDDEDILDI).")
+        hint = QLabel("Kabul edilen ve reddedilen gönderimler ile kod derleme/puanlama kayıtları "
+                      "(GONDERIM / REDDEDILDI / KOD_DENEME / KOD_PUANLANDI).")
         hint.setObjectName("countLabel")
 
         layout = QVBoxLayout(self)

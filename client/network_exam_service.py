@@ -16,12 +16,14 @@ class ServiceError(Exception):
 
 
 class NetworkExamService:
+    RUN_CODE_TIMEOUT = 120.0   # derleme + testler uzun sürebilir
+
     def __init__(self, client):
         self.client = client
 
-    def _call(self, type_, data=None):
+    def _call(self, type_, data=None, timeout=None):
         try:
-            return self.client.request(type_, data)
+            return self.client.request(type_, data, timeout=timeout)
         except ConnectionError as e:
             raise ServiceError(str(e), connection_lost=True)
         except ServerError as e:
@@ -36,8 +38,16 @@ class NetworkExamService:
         """Sınav paketi (cevap anahtarı içermez)."""
         return self._call(protocol.GET_EXAM, {"exam_id": exam_id})["exam"]
 
+    def run_code(self, exam_id, question_id, code):
+        """C kodunu sunucuda derletip test senaryolarıyla çalıştırır (gönderim değildir).
+        Döner: {compile: {ok, errors, warnings}, tests: [...], passed, total}."""
+        return self._call(protocol.RUN_CODE,
+                          {"exam_id": exam_id, "question_id": question_id, "code": code},
+                          timeout=self.RUN_CODE_TIMEOUT)["result"]
+
     def submit_exam(self, exam_id, answers):
-        """Cevapları gönderir. answers: {soru_id: şık sırası (int) ya da metin (str) ya da None}.
+        """Cevapları gönderir. answers: {soru_id: şık sırası (int) ya da metin (str) ya da None;
+        kod sorularında metin ya da {code, time_claim, space_claim}}.
         Başarılıysa {'submitted_at': ...} döner, reddedilirse ServiceError fırlatır."""
         payload = {str(question_id): value for question_id, value in answers.items()}
         return self._call(protocol.SUBMIT_EXAM, {"exam_id": exam_id, "answers": payload})

@@ -60,17 +60,20 @@ class NetworkClient:
         self._sock = None
         self.token = None
 
-    def request(self, type_, data=None):
-        """İstek gönderip yanıtın 'data' kısmını döner.
-        Sunucu reddederse ServerError, bağlantı sorunu olursa ConnectionError fırlatır."""
+    def request(self, type_, data=None, timeout=None):
+        """İstek gönderip yanıtın 'data' kısmını döner. timeout: bu istek için yanıt bekleme
+        süresi (kod derleme gibi uzun işler için). Sunucu reddederse ServerError, bağlantı sorunu
+        olursa ConnectionError fırlatır."""
         with self._lock:
             if self._sock is None:
                 raise ConnectionError("Sunucuya bağlı değilsin.")
             try:
+                self._sock.settimeout(timeout or self.REQUEST_TIMEOUT)
                 protocol.send_message(
                     self._sock, {"type": type_, "data": data or {}, "token": self.token}
                 )
                 response = protocol.recv_message(self._sock)
+                self._sock.settimeout(self.REQUEST_TIMEOUT)
             except socket.timeout:
                 self._close_unlocked()
                 raise ConnectionError("Sunucu yanıt vermedi, bağlantı kapatıldı.")

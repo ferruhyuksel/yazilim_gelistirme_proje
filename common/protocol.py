@@ -27,6 +27,7 @@ LOGOUT = "logout"
 LIST_EXAMS = "list_exams"   # öğrenci: şu an açık sınavlar
 GET_EXAM = "get_exam"       # öğrenci: bir sınavın soruları (cevap anahtarsız)
 SUBMIT_EXAM = "submit_exam"  # öğrenci: cevapları gönder
+RUN_CODE = "run_code"       # öğrenci: C kodunu derle + örnek/gizli testlerle çalıştır (gönderim değil)
 
 _HEADER = struct.Struct("!I")
 

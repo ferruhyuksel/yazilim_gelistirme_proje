@@ -19,12 +19,18 @@ from pathlib import Path
 from common import protocol as p
 from db import database as db
 from db import exams as exam_db
+from db import question_bank as qb_db
 from db import submissions as sub_db
+from judge import grader
+from server.grading import GradingWorker
 
 log = logging.getLogger("sinav.server")
 
 # Gönderim logları proje kökündeki logs/ klasörüne yazılır
 DEFAULT_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+
+
+MAX_CONCURRENT_RUNS = 2   # aynı anda en fazla bu kadar öğrenci kodu derlenip çalıştırılır
 
 
 class RequestError(Exception):
@@ -45,6 +51,8 @@ class ExamServer:
         self._conns = {}     # client_id -> soket
         self._sessions = {}  # token -> {"user": {...}, "cid": client_id}
         self._next_id = 1
+        self._run_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
+        self.grader = GradingWorker(self._on_code_graded)
         self._handlers = {
             p.PING: self._h_ping,
             p.LOGIN: self._h_login,
@@ -54,6 +62,7 @@ class ExamServer:
             p.LIST_EXAMS: self._h_list_exams,
             p.GET_EXAM: self._h_get_exam,
             p.SUBMIT_EXAM: self._h_submit_exam,
+            p.RUN_CODE: self._h_run_code,
         }
 
     # ------------------------------------------------------------------
@@ -82,6 +91,7 @@ class ExamServer:
         self._running = True
         self._thread = threading.Thread(target=self._accept_loop, daemon=True, name="accept")
         self._thread.start()
+        self.grader.start()
         log.info("Sunucu başladı: %s:%s", self.host, self.port)
 
     def stop(self):
@@ -91,6 +101,7 @@ class ExamServer:
             self._running = False
             conns = list(self._conns.values())
             self._sessions.clear()
+        self.grader.stop()
         # accept() beklerken soketi doğrudan kapatmak portu hemen serbest bırakmaz.
         # Önce uyandır, thread bitsin, sonra kapat: stop() döndüğünde port kapalıdır.
         try:
@@ -307,12 +318,64 @@ class ExamServer:
             sub_db.add_log(user["id"], exam_id, f"rejected: {e}")
             self._write_submission_log("REDDEDILDI", exam_id, title, who, f"neden={e}")
             raise
-        self._write_submission_log(
-            "GONDERIM", exam_id, result["exam_title"], who,
-            "gec=evet (tolerans icinde)" if result["late"] else "",
-        )
+        extra = "gec=evet (tolerans icinde)" if result["late"] else ""
+        if result["code_answer_ids"]:
+            extra = (extra + " " if extra else "") + f"kod_cevabi={len(result['code_answer_ids'])}"
+        self._write_submission_log("GONDERIM", exam_id, result["exam_title"], who, extra)
+        for answer_id in result["code_answer_ids"]:   # puanlama arka planda
+            self.grader.enqueue(answer_id)
         # Puan ve doğru sayısı bilerek ÖĞRENCİYE DÖNMEZ (sınav sürerken cevap sızmasın).
         return {"submitted_at": result["submitted_at"]}
+
+    def _h_run_code(self, data, token, cid):
+        """Öğrencinin kodunu derler ve testlerle çalıştırır. Gönderim sayılmaz, puan etkilenmez.
+        Yanıt yalnızca derleme sonucu ve test geçti/kaldı bilgisidir; gizli testlerin
+        girdisi/beklenen çıktısı ve karmaşıklık sonuçları öğrenciye dönmez."""
+        session = self._require_student(token, cid)
+        user = session["user"]
+        exam_id = data.get("exam_id")
+        question_id = data.get("question_id")
+        for name, value in (("exam_id", exam_id), ("question_id", question_id)):
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise RequestError(f"Eksik veya geçersiz alan: {name}")
+        code = self._str(data, "code")
+
+        exam = exam_db.get_exam(exam_id)
+        if exam is None or exam["status"] != exam_db.STATUS_PUBLISHED or not exam["remaining_seconds"]:
+            raise RequestError("Bu sınav şu an açık değil.")
+        if not any(q["question_id"] == question_id and q["type"] == qb_db.TYPE_CODE
+                   for q in exam["questions"]):
+            raise RequestError("Bu soru bu sınavda bir kod sorusu değil.")
+        question = qb_db.get_question(question_id)
+        tests = qb_db.get_tests(question_id)
+
+        with self._lock:
+            address = self._clients.get(cid, {}).get("address", "?")
+        with self._run_slots:
+            report = grader.evaluate(code, question, tests, analyze_complexity=False)
+        who = f"ogrenci={user['username']} ({user['full_name']}) | ip={address}"
+        outcome = ("derleme_hatasi" if not report["compile"]["ok"]
+                   else f"test={report['passed']}/{report['total']}")
+        self._write_submission_log("KOD_DENEME", exam_id, exam["title"], who,
+                                   f"soru=#{question_id} {outcome}")
+        return {"result": grader.student_view(report)}
+
+    def _on_code_graded(self, answer_id, job, report, breakdown, error):
+        """Arka plan değerlendirmesi bitince logs/submissions.log dosyasına bir satır yazar."""
+        title = sub_db.exam_title(job["exam_id"]) or "?"
+        who = f"ogrenci_id={job['student_id']}"
+        if error:
+            self._write_submission_log("KOD_HATA", job["exam_id"], title, who,
+                                       f"soru=#{job['question_id']} neden={error}")
+            return
+        analysis = report.get("complexity") or {}
+        t = (analysis.get("time") or {}).get("measured") or "-"
+        s = (analysis.get("space") or {}).get("measured") or "-"
+        derleme = "ok" if report["compile"]["ok"] else "HATA"
+        self._write_submission_log(
+            "KOD_PUANLANDI", job["exam_id"], title, who,
+            f"soru=#{job['question_id']} derleme={derleme} test={report['passed']}/{report['total']} "
+            f"zaman={t} yer={s} puan={breakdown['total']:g}/{breakdown['max']:g}")
 
     def _write_submission_log(self, kind, exam_id, title, who, extra=""):
         """logs/submissions.log dosyasına tek satır ekler. Yazılamazsa sunucu etkilenmez."""

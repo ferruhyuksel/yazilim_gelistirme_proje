@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 from db import exams as exam_db
 from db import submissions as sub_db
 from ui.grading_dialog import GradingDialog
+from ui.message_box import show_error
+from ui.report_dialog import ReportDialog
 
 _PENDING_COLOR = "#B45309"
 
@@ -28,8 +30,9 @@ def _button(text, variant=None):
 
 
 class ResultsView(QWidget):
-    def __init__(self):
+    def __init__(self, grader=None):
         super().__init__()
+        self.grader = grader
         self._rows = {}   # gönderim id -> satır bilgisi
 
         title = QLabel("Sonuçlar")
@@ -73,9 +76,12 @@ class ResultsView(QWidget):
         self.empty_label.setAlignment(Qt.AlignCenter)
         self.empty_label.setWordWrap(True)
 
+        self.report_btn = _button("Sınıf ve karmaşıklık raporu")
+        self.report_btn.clicked.connect(self._open_report)
         self.open_btn = _button("Cevapları incele ve puanla", "primary")
         self.open_btn.clicked.connect(self._open_selected)
         footer = QHBoxLayout()
+        footer.addWidget(self.report_btn)
         footer.addStretch()
         footer.addWidget(self.open_btn)
 
@@ -130,8 +136,12 @@ class ResultsView(QWidget):
         self.table.blockSignals(True)
         self.table.setRowCount(len(shown))
         for row, r in enumerate(shown):
-            status = (f"{r['pending_count']} cevap bekliyor" if r["pending_count"]
-                      else "Puanlandı")
+            if r.get("evaluating_count"):
+                status = f"{r['evaluating_count']} kod değerlendiriliyor..."
+            elif r["pending_count"]:
+                status = f"{r['pending_count']} cevap bekliyor"
+            else:
+                status = "Puanlandı"
             cells = (r["full_name"], r["class_name"] or "-", r["submitted_at"],
                      f"{r['total_score']:g} / {r['max_score']:g}", str(r["correct_count"]), status)
             for col, value in enumerate(cells):
@@ -178,12 +188,22 @@ class ResultsView(QWidget):
 
     def _update_buttons(self):
         self.open_btn.setEnabled(self._selected_id() is not None)
+        self.report_btn.setEnabled(self.exam_combo.currentData() is not None)
+
+    def _open_report(self):
+        exam_id = self.exam_combo.currentData()
+        if exam_id is None:
+            return
+        try:
+            ReportDialog(exam_id, self).exec()
+        except ValueError as e:
+            show_error(self, "Rapor açılamadı", str(e))
 
     def _open_selected(self):
         submission = self._rows.get(self._selected_id())
         if submission is None:
             return
         title = self.exam_combo.currentText().rsplit("  (", 1)[0]
-        dialog = GradingDialog(submission, title, self)
+        dialog = GradingDialog(submission, title, self, grader=self.grader)
         dialog.exec()
         self.reload()

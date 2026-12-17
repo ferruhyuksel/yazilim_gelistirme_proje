@@ -295,12 +295,20 @@ def get_exam(exam_id):
             return None
         questions = conn.execute(
             "SELECT eq.position, eq.points, q.id AS question_id, q.type, q.text, "
-            "q.options, q.answer_key, c.name AS category_name "
+            "q.options, q.answer_key, c.name AS category_name, q.starter_code, "
+            "q.expected_time, q.expected_space, q.size_kind, q.w_correct, q.w_time, q.w_space "
             "FROM exam_questions eq JOIN questions q ON q.id = eq.question_id "
             "LEFT JOIN categories c ON c.id = q.category_id "
             "WHERE eq.exam_id = ? ORDER BY eq.position",
             (exam_id,),
         ).fetchall()
+        samples = {}
+        for t in conn.execute(
+            "SELECT t.question_id, t.input, t.expected_output FROM test_cases t "
+            "JOIN exam_questions eq ON eq.question_id = t.question_id "
+            "WHERE eq.exam_id = ? AND t.is_sample = 1 ORDER BY t.position", (exam_id,)):
+            samples.setdefault(t["question_id"], []).append(
+                {"input": t["input"], "expected_output": t["expected_output"]})
     finally:
         conn.close()
     exam = _decorate(row, datetime.now())
@@ -308,6 +316,7 @@ def get_exam(exam_id):
     for q in questions:
         q = dict(q)
         q["options"] = json.loads(q["options"]) if q["options"] else None
+        q["sample_tests"] = samples.get(q["question_id"], [])
         exam["questions"].append(q)
     return exam
 
@@ -370,14 +379,23 @@ def get_exam_for_student(exam_id, student_id):
         "total_points": exam["total_points"],
         "already_submitted": submitted,
         "questions": [
-            {
-                "id": q["question_id"],
-                "position": q["position"],
-                "type": q["type"],
-                "text": q["text"],
-                "options": q["options"],
-                "points": q["points"],
-            }
-            for q in exam["questions"]
+            _student_question(q) for q in exam["questions"]
         ],
     }
+
+
+def _student_question(q):
+    """Bir sorunun öğrenci görünümü. Alanlar tek tek seçilir: cevap anahtarı, referans çözüm,
+    gizli testler ve beklenen karmaşıklık ASLA buraya girmez."""
+    item = {
+        "id": q["question_id"],
+        "position": q["position"],
+        "type": q["type"],
+        "text": q["text"],
+        "options": q["options"],
+        "points": q["points"],
+    }
+    if q["type"] == "code":
+        item["starter_code"] = q["starter_code"] or ""
+        item["sample_tests"] = q["sample_tests"]   # yalnızca örnek testler (is_sample=1)
+    return item

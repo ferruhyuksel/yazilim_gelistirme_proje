@@ -128,8 +128,8 @@ class BasePanel(QMainWindow):
 class InstructorPanel(BasePanel):
     TITLE = "Eğitmen paneli"
     ROLE_LABEL = "Eğitmen"
-    HINT = ("Sınav hazırlayıp yayınla, gelen cevapları Sonuçlar sekmesinde incele, "
-            "klasik soruları elle puanla.")
+    HINT = ("Sınav hazırlayıp yayınla, C kodlama sorularını otomatik derle ve karmaşıklık "
+            "analiziyle puanla, Sonuçlar sekmesinde sınıf raporlarını incele.")
 
     def _build_body(self):
         # Soru bankası yalnızca eğitmen tarafında kullanıldığı için burada içe aktarılır
@@ -143,7 +143,7 @@ class InstructorPanel(BasePanel):
         tabs.addTab(super()._build_body(), "Genel bakış")
         tabs.addTab(QuestionBankView(self.user["id"]), "Soru bankası")
         tabs.addTab(ExamView(self.user["id"], self.server), "Sınavlar")
-        tabs.addTab(ResultsView(), "Sonuçlar")
+        tabs.addTab(ResultsView(self.server.grader), "Sonuçlar")
         tabs.addTab(LogView(self.server.log_dir), "Loglar")
         return tabs
 
@@ -171,6 +171,15 @@ class InstructorPanel(BasePanel):
         hint.setObjectName("hint")
         hint.setWordWrap(True)
 
+        from judge.compiler import describe as describe_compiler
+        cc = describe_compiler()
+        compiler_label = QLabel(
+            f"C derleyicisi: {cc}" if cc else
+            "C derleyicisi bulunamadı (C kodlama soruları için gcc veya 'pip install ziglang' gerekli)"
+        )
+        compiler_label.setObjectName("statusOk" if cc else "errorText")
+        compiler_label.setWordWrap(True)
+
         self.clients_title = QLabel("Bağlı istemciler (0)")
         self.clients_title.setObjectName("sectionTitle")
 
@@ -189,6 +198,7 @@ class InstructorPanel(BasePanel):
         layout.addLayout(head)
         layout.addWidget(address)
         layout.addWidget(hint)
+        layout.addWidget(compiler_label)
         layout.addSpacing(10)
         layout.addWidget(self.clients_title)
         layout.addWidget(self.table, stretch=1)
@@ -279,6 +289,7 @@ class StudentPanel(BasePanel):
         self._exams = []
         self._visible_ids = []
         self._selected_exam_id = None
+        self._dialog_open = False
         self._saved_answers = {}   # sınav id -> {soru id: cevap}; pencere kapanıp açılırsa korunur
         self._fetched_at = time.monotonic()
         # Sınavlar sunucudan birkaç saniyede bir sorulur (polling). Kalan süre iki
@@ -294,6 +305,10 @@ class StudentPanel(BasePanel):
 
     def _poll(self):
         from client.network_exam_service import ServiceError
+        if self._dialog_open:
+            # Sınav penceresi açıkken sunucuya tek bağlantıdan yalnızca o pencere konuşur
+            # ("Derle ve test et" uzun sürebilir, liste sorgusu arayüzü bekletmesin).
+            return
         try:
             exams = self.exam_service.list_exams()
         except ServiceError as e:
@@ -369,5 +384,9 @@ class StudentPanel(BasePanel):
             self._poll()
             return
         answers = self._saved_answers.setdefault(exam["id"], {})
-        ExamTakingDialog(package, self.exam_service, answers, self).exec()
+        self._dialog_open = True
+        try:
+            ExamTakingDialog(package, self.exam_service, answers, self).exec()
+        finally:
+            self._dialog_open = False
         self._poll()

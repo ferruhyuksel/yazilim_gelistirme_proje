@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from db import question_bank as qb
+from ui.code_spec_editor import CodeSpecEditor
 from ui.message_box import show_error
 
 
@@ -64,8 +65,8 @@ class QuestionDialog(QDialog):
         else:
             title = "Yeni soru"
         self.setWindowTitle(title)
-        self.resize(720, 780)
-        self.setMinimumSize(640, 520)
+        self.resize(820, 860)
+        self.setMinimumSize(700, 560)
 
         # --- üst satır: tür, kategori, puan
         self.type_combo = QComboBox()
@@ -126,6 +127,9 @@ class QuestionDialog(QDialog):
         classic_layout.setContentsMargins(0, 0, 0, 0)
         classic_layout.addLayout(_field("Beklenen cevap", self.answer_edit))
 
+        # --- C kodlama bölümü
+        self.code_box = CodeSpecEditor()
+
         # --- kaydırılabilir form alanı
         content = QWidget()
         form = QVBoxLayout(content)
@@ -135,6 +139,7 @@ class QuestionDialog(QDialog):
         form.addLayout(_field("Soru metni", self.text_edit))
         form.addWidget(self.mc_box)
         form.addWidget(self.classic_box)
+        form.addWidget(self.code_box)
         form.addStretch()
 
         scroll = QScrollArea()
@@ -177,7 +182,11 @@ class QuestionDialog(QDialog):
         self.category_combo.setCurrentIndex(max(0, self.category_combo.findData(q["category_id"])))
         self.points_spin.setValue(q["default_points"])
         self.text_edit.setPlainText(q["text"])
-        if q["type"] == qb.TYPE_MULTIPLE_CHOICE:
+        if q["type"] == qb.TYPE_CODE:
+            for _ in range(4):
+                self._add_option()
+            self.code_box.load(q)
+        elif q["type"] == qb.TYPE_MULTIPLE_CHOICE:
             for option in q["options"]:
                 self._add_option(option)
             self.rows[int(q["answer_key"])].radio.setChecked(True)
@@ -187,9 +196,10 @@ class QuestionDialog(QDialog):
             self.answer_edit.setPlainText(q["answer_key"])
 
     def _update_type_sections(self):
-        is_mc = self.type_combo.currentData() == qb.TYPE_MULTIPLE_CHOICE
-        self.mc_box.setVisible(is_mc)
-        self.classic_box.setVisible(not is_mc)
+        qtype = self.type_combo.currentData()
+        self.mc_box.setVisible(qtype == qb.TYPE_MULTIPLE_CHOICE)
+        self.classic_box.setVisible(qtype == qb.TYPE_CLASSIC)
+        self.code_box.setVisible(qtype == qb.TYPE_CODE)
 
     def _add_option(self, text=""):
         if len(self.rows) >= qb.MAX_OPTIONS:
@@ -221,10 +231,15 @@ class QuestionDialog(QDialog):
         text = self.text_edit.toPlainText()
         points = self.points_spin.value()
 
+        code_spec = None
         if qtype == qb.TYPE_MULTIPLE_CHOICE:
             options = [r.edit.text() for r in self.rows]
             checked = [i for i, r in enumerate(self.rows) if r.radio.isChecked()]
             answer_key = checked[0] if checked else None
+        elif qtype == qb.TYPE_CODE:
+            options = None
+            answer_key = self.code_box.reference_code()
+            code_spec = self.code_box.spec()
         else:
             options = None
             answer_key = self.answer_edit.toPlainText()
@@ -232,10 +247,10 @@ class QuestionDialog(QDialog):
         try:
             if self.question:
                 qb.update_question(self.question["id"], qtype, text, category_id,
-                                   options, answer_key, points)
+                                   options, answer_key, points, code_spec=code_spec)
             else:
                 qb.add_question(qtype, text, category_id, options, answer_key,
-                                points, self.user_id)
+                                points, self.user_id, code_spec=code_spec)
         except ValueError as e:
             show_error(self, "Soru kaydedilemedi", str(e))
             return

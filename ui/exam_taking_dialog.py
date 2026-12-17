@@ -12,22 +12,48 @@ ui/exam_taking_dialog.py
 
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
 from client.network_exam_service import ServiceError
+from common.complexity_labels import CLASSES
+from ui.code_widgets import CodeEdit, TestResultsWidget
 from ui.formatting import format_remaining
 from ui.message_box import ask_confirm, show_error, show_info
 
 # Soru türleri (sunucudaki db.question_bank değerleriyle aynı; öğrenci uygulaması
 # veritabanı modüllerini yüklemesin diye burada ayrıca tanımlı)
 TYPE_MULTIPLE_CHOICE = "multiple_choice"
-TYPE_LABELS = {TYPE_MULTIPLE_CHOICE: "Çoktan seçmeli", "classic": "Klasik"}
+TYPE_CODE = "code"
+TYPE_LABELS = {TYPE_MULTIPLE_CHOICE: "Çoktan seçmeli", "classic": "Klasik", TYPE_CODE: "C kodlama"}
 
 URGENT_SECONDS = 60
+
+# Çalışmakta olan derleme/test iş parçacıkları. Pencere kapanırsa bile iş parçacığının
+# nesnesi bitene kadar yaşasın diye burada tutulur ("QThread destroyed" çökmesini önler).
+_ACTIVE_RUNS = set()
+
+
+class _RunThread(QThread):
+    """'Derle ve test et' isteğini arka planda gönderir, arayüz donmasın."""
+
+    done = Signal(int, dict)
+    failed = Signal(int, str, bool)
+
+    def __init__(self, service, exam_id, question_id, code):
+        super().__init__()
+        self.service, self.exam_id, self.question_id, self.code = service, exam_id, question_id, code
+
+    def run(self):
+        try:
+            result = self.service.run_code(self.exam_id, self.question_id, self.code)
+        except ServiceError as e:
+            self.failed.emit(self.question_id, str(e), e.connection_lost)
+            return
+        self.done.emit(self.question_id, result)
 
 
 def _repolish(widget):
@@ -86,6 +112,9 @@ class ExamTakingDialog(QDialog):
         self._remaining0 = exam["remaining_seconds"]
         self._fetched_at = time.monotonic()
         self._cards = []
+        self._code_results = {}     # soru id -> son "Derle ve test et" sonucu
+        self._running_qid = None    # şu an derlenen kod sorusu
+        self._code_widgets = None
 
         self.setWindowTitle(exam["title"])
         self.resize(1200, 780)
@@ -258,7 +287,10 @@ class ExamTakingDialog(QDialog):
         self.text_label.setText(q["text"])
 
         self._clear_answer_area()
-        if q["type"] == TYPE_MULTIPLE_CHOICE:
+        self._code_widgets = None
+        if q["type"] == TYPE_CODE:
+            self._build_code_section(q)
+        elif q["type"] == TYPE_MULTIPLE_CHOICE:
             current = self.answers.get(q["id"])
             for i, option in enumerate(q["options"]):
                 card = ChoiceCard(chr(ord("A") + i), option)
@@ -281,6 +313,145 @@ class ExamTakingDialog(QDialog):
         self.next_btn.setEnabled(index < len(self.questions) - 1)
         self._refresh_nav()
 
+    # ------------------------------------------------------------------
+    # C kodlama sorusu
+    # ------------------------------------------------------------------
+
+    def _build_code_section(self, q):
+        entry = self.answers.get(q["id"])
+        starter = q.get("starter_code") or ""
+        code = entry.get("code") if isinstance(entry, dict) else None
+        claim_t = entry.get("time_claim") if isinstance(entry, dict) else None
+        claim_s = entry.get("space_claim") if isinstance(entry, dict) else None
+
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(10)
+
+        samples = q.get("sample_tests") or []
+        if samples:
+            cap = QLabel("Örnek testler")
+            cap.setObjectName("fieldLabel")
+            col.addWidget(cap)
+            for i, s in enumerate(samples, 1):
+                frame = QFrame()
+                frame.setObjectName("answerBox")
+                label = QLabel(f"Örnek {i}\nGirdi:\n{s['input'].rstrip()}\n\n"
+                               f"Beklenen çıktı:\n{s['expected_output'].rstrip()}")
+                label.setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace; font-size: 13px;")
+                label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                lay = QVBoxLayout(frame)
+                lay.setContentsMargins(14, 10, 14, 10)
+                lay.addWidget(label)
+                col.addWidget(frame)
+
+        cap = QLabel("Kodun (C)")
+        cap.setObjectName("fieldLabel")
+        col.addWidget(cap)
+        edit = CodeEdit()
+        edit.setMinimumHeight(320)
+        edit.setPlaceholderText("C kodunu buraya yaz")
+        edit.setPlainText(code if code is not None else starter)
+        col.addWidget(edit)
+
+        def claim_combo(current):
+            combo = QComboBox()
+            combo.addItem("Belirtmedim", None)
+            for label in CLASSES:
+                combo.addItem(label, label)
+            combo.setCurrentIndex(max(0, combo.findData(current)))
+            return combo
+        time_combo, space_combo = claim_combo(claim_t), claim_combo(claim_s)
+        claims = QHBoxLayout()
+        claims.setSpacing(12)
+        for title, combo in (("Tahminin: zaman karmaşıklığı (isteğe bağlı)", time_combo),
+                             ("Tahminin: yer karmaşıklığı (isteğe bağlı)", space_combo)):
+            sub = QVBoxLayout()
+            sub.setSpacing(4)
+            label = QLabel(title)
+            label.setObjectName("fieldLabel")
+            sub.addWidget(label)
+            sub.addWidget(combo)
+            claims.addLayout(sub, stretch=1)
+        col.addLayout(claims)
+
+        run_btn = _button("Derle ve test et", "primary")
+        run_row = QHBoxLayout()
+        run_row.addWidget(run_btn)
+        run_row.addStretch()
+        col.addLayout(run_row)
+        results = TestResultsWidget()
+        col.addWidget(results)
+
+        self._code_widgets = {"edit": edit, "time": time_combo, "space": space_combo,
+                              "run": run_btn, "results": results, "qid": q["id"]}
+        edit.textChanged.connect(lambda: self._save_code(q))
+        time_combo.currentIndexChanged.connect(lambda _i: self._save_code(q))
+        space_combo.currentIndexChanged.connect(lambda _i: self._save_code(q))
+        run_btn.clicked.connect(lambda: self._run_code(q))
+
+        last = self._code_results.get(q["id"])
+        if self._running_qid == q["id"]:
+            run_btn.setEnabled(False)
+            results.show_busy()
+        elif last is not None:
+            results.show_result(last)
+        self.answer_layout.addWidget(box)
+
+    def _save_code(self, q):
+        w = self._code_widgets
+        if not w or w["qid"] != q["id"]:
+            return
+        code = w["edit"].toPlainText()
+        starter = (q.get("starter_code") or "").strip()
+        if not code.strip() or code.strip() == starter:
+            self.answers.pop(q["id"], None)
+        else:
+            self.answers[q["id"]] = {
+                "code": code, "time_claim": w["time"].currentData(),
+                "space_claim": w["space"].currentData(),
+            }
+        self._refresh_nav()
+
+    def _run_code(self, q):
+        w = self._code_widgets
+        if not w or self._running_qid is not None:
+            return
+        code = w["edit"].toPlainText()
+        if not code.strip():
+            w["results"].show_message("Önce kodunu yaz.")
+            return
+        self._running_qid = q["id"]
+        w["run"].setEnabled(False)
+        w["results"].show_busy()
+        thread = _RunThread(self.service, self.exam["id"], q["id"], code)
+        _ACTIVE_RUNS.add(thread)
+        thread.done.connect(self._on_run_done)
+        thread.failed.connect(self._on_run_failed)
+        thread.finished.connect(lambda t=thread: _ACTIVE_RUNS.discard(t))
+        thread.start()
+
+    def _code_widgets_for(self, qid):
+        w = self._code_widgets
+        return w if w and w["qid"] == qid else None
+
+    def _on_run_done(self, qid, result):
+        self._running_qid = None
+        self._code_results[qid] = result
+        w = self._code_widgets_for(qid)
+        if w:
+            w["run"].setEnabled(True)
+            w["results"].show_result(result)
+
+    def _on_run_failed(self, qid, message, connection_lost):
+        self._running_qid = None
+        w = self._code_widgets_for(qid)
+        if w:
+            w["run"].setEnabled(True)
+            w["results"].show_message(
+                message + (" Cevapların bu pencerede duruyor." if connection_lost else ""))
+
     def _choose(self, option_index):
         q = self.questions[self.index]
         if option_index is None:
@@ -302,6 +473,8 @@ class ExamTakingDialog(QDialog):
         value = self.answers.get(question["id"])
         if value is None:
             return False
+        if isinstance(value, dict):
+            return bool((value.get("code") or "").strip())
         return bool(value.strip()) if isinstance(value, str) else True
 
     def _answered_count(self):
