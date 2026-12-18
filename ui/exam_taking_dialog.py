@@ -14,12 +14,11 @@ import time
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
 )
 
 from client.network_exam_service import ServiceError
-from common.complexity_labels import CLASSES
 from ui.code_widgets import CodeEdit, TestResultsWidget
 from ui.formatting import format_remaining
 from ui.message_box import ask_confirm, show_error, show_info
@@ -320,9 +319,7 @@ class ExamTakingDialog(QDialog):
     def _build_code_section(self, q):
         entry = self.answers.get(q["id"])
         starter = q.get("starter_code") or ""
-        code = entry.get("code") if isinstance(entry, dict) else None
-        claim_t = entry.get("time_claim") if isinstance(entry, dict) else None
-        claim_s = entry.get("space_claim") if isinstance(entry, dict) else None
+        code = entry if isinstance(entry, str) else None
 
         box = QWidget()
         col = QVBoxLayout(box)
@@ -355,27 +352,6 @@ class ExamTakingDialog(QDialog):
         edit.setPlainText(code if code is not None else starter)
         col.addWidget(edit)
 
-        def claim_combo(current):
-            combo = QComboBox()
-            combo.addItem("Belirtmedim", None)
-            for label in CLASSES:
-                combo.addItem(label, label)
-            combo.setCurrentIndex(max(0, combo.findData(current)))
-            return combo
-        time_combo, space_combo = claim_combo(claim_t), claim_combo(claim_s)
-        claims = QHBoxLayout()
-        claims.setSpacing(12)
-        for title, combo in (("Tahminin: zaman karmaşıklığı (isteğe bağlı)", time_combo),
-                             ("Tahminin: yer karmaşıklığı (isteğe bağlı)", space_combo)):
-            sub = QVBoxLayout()
-            sub.setSpacing(4)
-            label = QLabel(title)
-            label.setObjectName("fieldLabel")
-            sub.addWidget(label)
-            sub.addWidget(combo)
-            claims.addLayout(sub, stretch=1)
-        col.addLayout(claims)
-
         run_btn = _button("Derle ve test et", "primary")
         run_row = QHBoxLayout()
         run_row.addWidget(run_btn)
@@ -384,11 +360,8 @@ class ExamTakingDialog(QDialog):
         results = TestResultsWidget()
         col.addWidget(results)
 
-        self._code_widgets = {"edit": edit, "time": time_combo, "space": space_combo,
-                              "run": run_btn, "results": results, "qid": q["id"]}
+        self._code_widgets = {"edit": edit, "run": run_btn, "results": results, "qid": q["id"]}
         edit.textChanged.connect(lambda: self._save_code(q))
-        time_combo.currentIndexChanged.connect(lambda _i: self._save_code(q))
-        space_combo.currentIndexChanged.connect(lambda _i: self._save_code(q))
         run_btn.clicked.connect(lambda: self._run_code(q))
 
         last = self._code_results.get(q["id"])
@@ -408,10 +381,7 @@ class ExamTakingDialog(QDialog):
         if not code.strip() or code.strip() == starter:
             self.answers.pop(q["id"], None)
         else:
-            self.answers[q["id"]] = {
-                "code": code, "time_claim": w["time"].currentData(),
-                "space_claim": w["space"].currentData(),
-            }
+            self.answers[q["id"]] = code
         self._refresh_nav()
 
     def _run_code(self, q):

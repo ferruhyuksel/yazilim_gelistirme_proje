@@ -172,18 +172,23 @@ def main():
                 _assert(len(hidden_tests) == 2 and "input" not in hidden_tests[0],
                         "Gizli testlerin girdisi/çıktısı run_code yanıtında gizli")
 
+                # Öğrenci karmaşıklık alanı gönderemez (yalnızca kod metni kabul edilir)
+                rejected = False
+                try:
+                    es1.submit_exam(exam_id, {q_code: {"code": CODE_LINEAR, "time_claim": "O(1)"}})
+                except Exception:
+                    rejected = True
+                _assert(rejected, "Öğrencinin karmaşıklık değeri göndermesi reddedildi")
+
                 # 3 öğrencinin sınav gönderimi
                 es1.submit_exam(exam_id, {
-                    q_mc: 0, q_cl: "o(log n)",
-                    q_code: {"code": CODE_LINEAR, "time_claim": "O(n)", "space_claim": "O(1)"},
+                    q_mc: 0, q_cl: "o(log n)", q_code: CODE_LINEAR,
                 })
                 es2.submit_exam(exam_id, {
-                    q_mc: 0, q_cl: "O(log n)",
-                    q_code: {"code": CODE_QUADRATIC, "time_claim": "O(n²)", "space_claim": "O(1)"},
+                    q_mc: 0, q_cl: "O(log n)", q_code: CODE_QUADRATIC,
                 })
                 es3.submit_exam(exam_id, {
-                    q_mc: 1, q_cl: "yanlış cevap",
-                    q_code: {"code": CODE_PARTIAL, "time_claim": "O(1)", "space_claim": "O(1)"},
+                    q_mc: 1, q_cl: "yanlış cevap", q_code: CODE_PARTIAL,
                 })
                 _assert(True, "3 öğrenci sınavı gönderdi")
 

@@ -247,18 +247,14 @@ def answer_report_html(answer):
         out.append(f"<p style='color:#B45309'>Ölçülemedi: {_e(cx.get('stopped'))}</p>")
     else:
         score = report.get("score") or {}
-        rows = (("Zaman", cx["time"], cx.get("expected_time"), answer.get("claim_time"),
-                 score.get("time_match")),
-                ("Yer (bellek)", cx["space"], cx.get("expected_space"), answer.get("claim_space"),
-                 score.get("space_match")))
+        rows = (("Zaman", cx["time"], cx.get("expected_time"), score.get("time_match")),
+                ("Yer (bellek)", cx["space"], cx.get("expected_space"), score.get("space_match")))
         out.append("<table border='1' cellspacing='0' cellpadding='4'><tr><th></th>"
-                   "<th>Eğitmen beklentisi</th><th>Ölçülen</th><th>Öğrenci beyanı</th>"
-                   "<th>Uygunluk</th></tr>")
-        for name, block, expected, claim, match in rows:
+                   "<th>Eğitmen beklentisi</th><th>Ölçülen</th><th>Uygunluk</th></tr>")
+        for name, block, expected, match in rows:
             verdict = "-" if match is None else {1.0: "Uygun", 0.5: "Bir sınıf kötü"}.get(match, "Uygun değil")
             out.append(f"<tr><td><b>{name}</b></td><td>{_e(expected or 'belirtilmedi')}</td>"
-                       f"<td><b>{_e(block['measured'])}</b></td><td>{_e(claim or '-')}</td>"
-                       f"<td>{verdict}</td></tr>")
+                       f"<td><b>{_e(block['measured'])}</b></td><td>{verdict}</td></tr>")
         out.append("</table>")
         out.append(f"<p>Zaman: {_e(cx['time']['note'])}<br>Yer: {_e(cx['space']['note'])}"
                    + (f"<br>Ölçüm şuradan sonra durdu: {_e(cx.get('stopped'))}" if cx.get("stopped") else "")

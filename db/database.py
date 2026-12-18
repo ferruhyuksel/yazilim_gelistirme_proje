@@ -122,9 +122,7 @@ CREATE TABLE IF NOT EXISTS answers (
     time_class    TEXT,      -- ölçülen zaman karmaşıklığı
     space_class   TEXT,      -- ölçülen yer karmaşıklığı
     exec_ms       REAL,      -- en uzun test çalışma süresi
-    peak_kb       REAL,      -- en yüksek bellek
-    claim_time    TEXT,      -- öğrencinin kendi beyan ettiği zaman karmaşıklığı
-    claim_space   TEXT       -- öğrencinin beyan ettiği yer karmaşıklığı
+    peak_kb       REAL       -- en yüksek bellek
 );
 
 CREATE TABLE IF NOT EXISTS logs (
@@ -162,8 +160,7 @@ def _migrate(conn):
     for name, ddl in (
         ("code_status", "TEXT"), ("code_report", "TEXT"), ("tests_passed", "INTEGER"),
         ("tests_total", "INTEGER"), ("time_class", "TEXT"), ("space_class", "TEXT"),
-        ("exec_ms", "REAL"), ("peak_kb", "REAL"), ("claim_time", "TEXT"),
-        ("claim_space", "TEXT"),
+        ("exec_ms", "REAL"), ("peak_kb", "REAL"),
     ):
         if name not in columns:
             conn.execute(f"ALTER TABLE answers ADD COLUMN {name} {ddl}")

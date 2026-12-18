@@ -32,7 +32,6 @@ import math
 import sqlite3
 from datetime import datetime, timedelta
 
-from common.complexity_labels import normalize_label
 from db.database import get_connection
 from db.exams import SUBMIT_GRACE_SECONDS, _TIME_FMT
 from db.question_bank import TYPE_CLASSIC, TYPE_CODE, TYPE_MULTIPLE_CHOICE
@@ -72,29 +71,16 @@ def matches_expected(question, given):
 # --------------------------------------------------------------------------
 
 def _validate_code_answer(value):
-    """Kod cevabı: metin ya da {code, time_claim, space_claim} sözlüğü. Boş kod None olur."""
-    claims = {"time_claim": None, "space_claim": None}
-    if isinstance(value, dict):
-        code = value.get("code")
-        for key in claims:
-            raw = value.get(key)
-            if raw in (None, "", "-"):
-                continue
-            label = normalize_label(raw)
-            if label is None:
-                raise ValueError("Geçersiz cevap verisi.")
-            claims[key] = label
-    else:
-        code = value
-    if code is None:
+    """Kod cevabı yalnızca metin (C kaynak kodu) ya da None olabilir."""
+    if value is None:
         return None
-    if not isinstance(code, str):
+    if not isinstance(value, str):
         raise ValueError("Geçersiz cevap verisi.")
-    if not code.strip():
+    if not value.strip():
         return None
-    if len(code) > MAX_CODE_LENGTH:
+    if len(value) > MAX_CODE_LENGTH:
         raise ValueError(f"Kod en fazla {MAX_CODE_LENGTH} karakter olabilir.")
-    return {"code": code, **claims}
+    return value
 
 
 def _validate_answer(question, value):
@@ -177,10 +163,8 @@ def submit_exam(exam_id, student_id, answers, now=None):
                 has_code = given is not None
                 score, correct = 0.0, False
                 graded = 0 if has_code else 1
-                stored = given["code"] if has_code else None
-                extra = ("pending" if has_code else None,
-                         given["time_claim"] if has_code else None,
-                         given["space_claim"] if has_code else None)
+                stored = given if has_code else None
+                status = "pending" if has_code else None
             else:
                 # Çoktan seçmeli: şık doğru mu. Klasik: beklenen cevapla birebir aynı mı.
                 correct = is_correct(q, given) or matches_expected(q, given)
@@ -188,12 +172,12 @@ def submit_exam(exam_id, student_id, answers, now=None):
                 # Dolu ama beklenen cevapla aynı olmayan klasik cevabın puanını eğitmen verecek
                 graded = 0 if (q["type"] == TYPE_CLASSIC and given is not None and not correct) else 1
                 stored = None if given is None else str(given)
-                extra = (None, None, None)
+                status = None
             total += score
             max_score += q["points"]
             correct_count += 1 if correct else 0
             pending_count += 1 - graded
-            rows.append((q["id"], stored, score, int(correct), graded, q["type"]) + extra)
+            rows.append((q["id"], stored, score, int(correct), graded, status))
 
         submitted_at = now.strftime(_TIME_FMT)
         try:
@@ -205,13 +189,12 @@ def submit_exam(exam_id, student_id, answers, now=None):
         except sqlite3.IntegrityError:
             raise ValueError("Bu sınava zaten cevap gönderdin.")
         code_answer_ids = []
-        for question_id, given, score, correct, graded, qtype, status, claim_t, claim_s in rows:
+        for question_id, given, score, correct, graded, status in rows:
             ans = conn.execute(
                 "INSERT INTO answers (submission_id, question_id, given_answer, score, "
-                "is_correct, graded, code_status, claim_time, claim_space) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (cur.lastrowid, question_id, given, score, correct, graded, status,
-                 claim_t, claim_s),
+                "is_correct, graded, code_status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (cur.lastrowid, question_id, given, score, correct, graded, status),
             )
             if status == "pending":
                 code_answer_ids.append(ans.lastrowid)
@@ -385,7 +368,7 @@ def get_submission_answers(submission_id):
             "SELECT a.id AS answer_id, a.question_id, eq.position, q.type, q.text, q.options, "
             "q.answer_key, a.given_answer, a.score, a.is_correct, a.graded, a.graded_at, "
             "eq.points, a.code_status, a.code_report, a.tests_passed, a.tests_total, "
-            "a.time_class, a.space_class, a.exec_ms, a.peak_kb, a.claim_time, a.claim_space, "
+            "a.time_class, a.space_class, a.exec_ms, a.peak_kb, "
             "q.expected_time, q.expected_space, q.size_kind, q.w_correct, q.w_time, q.w_space "
             "FROM answers a JOIN questions q ON q.id = a.question_id "
             "JOIN submissions s ON s.id = a.submission_id "
