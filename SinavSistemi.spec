@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller yapılandırması: SinavSistemi.exe
 # Oluşturma (proje kökünden):  powershell -ExecutionPolicy Bypass -File build_exe.ps1
+# (betik ayrıca tek dosyalık kurulum programını, SinavSistemi_Kurulum.exe'yi de üretir)
 #
 # Çıktı "klasörlü" (onedir) pakettir: SinavSistemi.exe + SinavSistemi_dosyalari/ klasörü.
 # Tek dosyalı (onefile) paket seçilmedi: içindeki C derleyicisi (zig, binlerce dosya) her
@@ -33,6 +34,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon="assets/kou_logo.ico",        # exe ve kısayol simgesi: KOÜ logosu
     contents_directory="SinavSistemi_dosyalari",
 )
 coll = COLLECT(

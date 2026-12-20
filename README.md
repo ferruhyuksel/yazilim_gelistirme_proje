@@ -52,6 +52,29 @@ Bağlantı ekranına eğitmen bilgisayarının yerel IP adresi ve port (`5050`) 
 
 Yerel ağda bağlantı engellenirse eğitmen bilgisayarında `5050/tcp` portuna izin verilmelidir (ör. Linux'ta `sudo ufw allow 5050/tcp`).
 
+## Kurulum (exe)
+
+- `powershell -ExecutionPolicy Bypass -File build_exe.ps1` iki çıktı üretir:
+  - **`SinavSistemi_Kurulum.exe`**: dağıtılacak tek dosya. Çift tıklanınca uygulamayı
+    `%LOCALAPPDATA%\Programs\SinavSistemi` klasörüne kurar (yönetici izni gerekmez), ilk kurulumda
+    100 soruluk soru bankasını yükler, masaüstüne ve Başlat menüsüne "Sınav Sistemi" kısayolu ekler
+    ve uygulamayı açar. Tekrar çalıştırılırsa yeniden kurmaz; yeni sürümde yalnızca program dosyaları
+    güncellenir, veritabanı ve loglar korunur.
+  - `SinavSistemi.exe` + `SinavSistemi_dosyalari\`: kurulmadan çalışan sürüm.
+- **Veritabanı ve loglar tek yerde:** uygulama nereden açılırsa açılsın (kurulum, proje klasöründeki exe,
+  kaynak kod) aynı bilgisayarda hep `%LOCALAPPDATA%\SinavSistemi` klasöründeki `db\exam_system.db`
+  ve `logs\` kullanılır. Eski sürümlerin exe yanındaki veritabanı ilk açılışta buraya kopyalanır.
+- Exe, kısayol ve pencere simgesi KOÜ logosudur (`assets/kou_logo.ico`, `assets/kou_logo.png`'den üretilir).
+- **Kaldırma:** Ayarlar → Uygulamalar → Yüklü uygulamalar → "Sınav Sistemi" → Kaldır, ya da Başlat
+  menüsündeki "Sınav Sistemi'ni kaldır". Program klasörü, kısayollar ve kayıt silinir; veritabanı ve
+  loglar varsayılan olarak korunur (kaldırma penceresinde "Veritabanını ve logları da sil" seçilebilir).
+  Komut satırından: `SinavSistemi.exe --kaldir --sessiz` (`--verileri-sil` ile veriler de silinir).
+- **İki veritabanını birleştirme:** `python -m db.birlestir ESAS.db EK.db CIKTI.db`. Sorular ve
+  kategoriler metne/ada, kullanıcılar kullanıcı adına göre eşleşir; ek veritabanının sınavları,
+  gönderimleri ve logları eklenir, şifreler korunur. Girdi dosyaları değiştirilmez.
+- Exe dijital olarak imzalı olmadığı için Windows "bilgisayarınızı korudu" uyarısı gösterebilir:
+  "Ek bilgi" → "Yine de çalıştır".
+
 ## Hazır soru bankası ve demo
 
 - 100 soruluk soru bankası (56 çoktan seçmeli, 29 klasik, 15 C kodlama; 7 kategori):
@@ -65,6 +88,14 @@ Ekranlarda gösterilen Kocaeli Üniversitesi logosu `assets/kou_logo.png` dosyas
 Exe'yi yeniden oluşturmadan değiştirmek için dosyayı exe'nin yanındaki `assets` klasörüne koymak yeterlidir.
 
 ## Testler
+
+Kurulum ve kaldırmanın gerçek Windows ortamında denenmesi (exe oluşturulduktan sonra; gerçek kurulum,
+veriler ve masaüstü etkilenmez, test geçici bir klasöre "SinavSistemiTest" kaydıyla kurulur):
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\kurulum_testi.ps1
+```
+
+Birim testleri:
 
 Proje kök klasöründen çalıştırılır:
 
@@ -80,6 +111,8 @@ python -m judge.test_judge
 python -m server.test_server_code
 python -m server.test_server_resume
 python -m server.test_isterler
+python -m db.test_birlestir
+python -m installer.test_kaldirma
 python -m demo.test_soru_bankasi
 ```
 

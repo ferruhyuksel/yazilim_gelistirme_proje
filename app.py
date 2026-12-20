@@ -9,6 +9,9 @@ Açılışta "Eğitmen" / "Öğrenci" seçim ekranı gelir. Komut satırı seçe
     SinavSistemi.exe --soru-yukle    100 soruluk hazır soru bankasını ekler (tekrar eklemez)
     SinavSistemi.exe --self-test     derleyici, veritabanı ve PDF dışa aktarmayı sınar,
                                      sonucu logs/self_test.txt dosyasına yazar
+    SinavSistemi.exe --kaldir        kurulumu kaldırır (Yüklü uygulamalar > Kaldır bunu çalıştırır)
+                     --sessiz        soru sormadan kaldırır (veriler korunur)
+                     --verileri-sil  veritabanı ve loglar da silinir
 
 Kaynak koddan da çalışır:  python app.py
 """
@@ -17,7 +20,7 @@ import logging
 import sys
 import traceback
 
-from common.paths import app_dir, is_frozen, log_dir
+from common.paths import app_dir, data_dir, is_frozen, log_dir
 
 
 def _setup_logging():
@@ -106,6 +109,7 @@ def self_test():
         return f"{size} bayt"
 
     check("Uygulama klasörü", lambda: str(app_dir()))
+    check("Veri klasörü (veritabanı ve loglar)", lambda: str(data_dir()))
     check("Veritabanı", db_check)
     check("C derleyicisi", compiler_check)
     check("Derleme + test + karmaşıklık", judge_check)
@@ -122,6 +126,60 @@ def self_test():
 def load_demo():
     from demo import seed_demo
     seed_demo.seed()
+    return 0
+
+
+def uninstall_app(argv):
+    """Kurulumu kaldırır. Varsayılan: veriler (veritabanı, loglar) korunur."""
+    from common import uninstall
+    quiet = "--sessiz" in argv
+    delete_data = "--verileri-sil" in argv
+    app = None
+    if not quiet:
+        from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox
+        from ui.branding import app_icon
+        app = QApplication.instance() or QApplication(sys.argv[:1])
+        app.setWindowIcon(app_icon())
+
+    def tell(title, text, error=False):
+        if quiet:
+            print(f"{title}: {text}")
+        else:
+            (QMessageBox.critical if error else QMessageBox.information)(None, title, text)
+
+    if uninstall.read_info(app_dir()) is None:
+        tell("Sınav Sistemi'ni kaldır", "Bu kopya kurulum programıyla kurulmamış; kaldırılacak "
+             "bir kurulum yok. Klasörü elle silebilirsin.", error=True)
+        return 1
+    if uninstall.other_instances_running():
+        tell("Sınav Sistemi'ni kaldır", "Sınav Sistemi şu an açık. Önce uygulamayı kapatıp "
+             "kaldırmayı tekrar dene.", error=True)
+        return 1
+    if not quiet:
+        box = QMessageBox()
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Sınav Sistemi'ni kaldır")
+        box.setText("Sınav Sistemi bu bilgisayardan kaldırılsın mı?")
+        box.setInformativeText(f"Program klasörü, masaüstü ve Başlat menüsü kısayolları silinecek.\n\n"
+                               f"Veriler (öğrenciler, sınavlar, sonuçlar, loglar): {data_dir()}")
+        check = QCheckBox("Veritabanını ve logları da sil (geri alınamaz)")
+        box.setCheckBox(check)
+        yes = box.addButton("Kaldır", QMessageBox.DestructiveRole)
+        box.addButton("Vazgeç", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is not yes:
+            return 0
+        delete_data = check.isChecked()
+    logging.shutdown()   # log dosyası açık kalmasın (veriler silinecekse)
+    try:
+        done = uninstall.uninstall(app_dir(), delete_data=delete_data, data_dir=data_dir())
+    except (OSError, ValueError) as e:
+        tell("Sınav Sistemi'ni kaldır", f"Kaldırılamadı: {e}", error=True)
+        return 1
+    kept = "" if delete_data else f"\n\nVerilerin korundu: {data_dir()}"
+    tell("Sınav Sistemi kaldırıldı", "Sınav Sistemi kaldırıldı." + kept)
+    if quiet:
+        print("\n".join(done))
     return 0
 
 
@@ -143,7 +201,7 @@ def _chooser(on_choose):
     win.setObjectName("appChooser")
     win.setAttribute(Qt.WA_StyledBackground, True)   # temadaki açık arka plan uygulansın
     win.setWindowTitle("Sınav Sistemi")
-    win.setMinimumSize(640, 560)
+    win.setMinimumSize(700, 600)
 
     from ui.branding import UNIVERSITY, logo_label
     logo = logo_label(110)
@@ -157,9 +215,12 @@ def _chooser(on_choose):
     hint.setObjectName("countLabel")
     hint.setAlignment(Qt.AlignCenter)
 
-    def card(heading, text, button_text, role):
+    from ui.cyber import HazardStripe, HudBadge
+
+    def card(heading, text, button_text, role, tag):
         frame = QFrame()
         frame.setObjectName("card")
+        badge = HudBadge(tag, "yellow")
         h = QLabel(heading)
         h.setObjectName("sectionTitle")
         t = QLabel(text)
@@ -172,6 +233,7 @@ def _chooser(on_choose):
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(24, 20, 24, 20)
         lay.setSpacing(10)
+        lay.addWidget(badge, alignment=Qt.AlignLeft)
         lay.addWidget(h)
         lay.addWidget(t, stretch=1)
         lay.addWidget(b)
@@ -180,13 +242,16 @@ def _chooser(on_choose):
     cards = QHBoxLayout()
     cards.setSpacing(18)
     cards.addWidget(card("Eğitmen", "Sunucuyu başlatır; soru bankası, sınav, sonuçlar, raporlar "
-                         "ve loglar bu bilgisayarda tutulur.", "Eğitmen olarak aç", "egitmen"))
+                         "ve loglar bu bilgisayarda tutulur.", "Eğitmen olarak aç", "egitmen",
+                         "Modül 01 // Sunucu"))
     cards.addWidget(card("Öğrenci", "Eğitmen bilgisayarına yerel ağ üzerinden bağlanır, "
-                         "sınavı çözer ve gönderir.", "Öğrenci olarak aç", "ogrenci"))
+                         "sınavı çözer ve gönderir.", "Öğrenci olarak aç", "ogrenci",
+                         "Modül 02 // İstemci"))
 
     root = QVBoxLayout(win)
     root.setContentsMargins(36, 32, 36, 32)
     root.setSpacing(14)
+    root.addWidget(HazardStripe(8))
     root.addWidget(logo)
     root.addWidget(uni)
     root.addWidget(title)
@@ -203,6 +268,8 @@ def main(argv=None):
         return self_test()
     if "--demo-yukle" in argv:
         return load_demo()
+    if "--kaldir" in argv:
+        return uninstall_app(argv)
     if "--soru-yukle" in argv:
         return load_question_bank()
 
@@ -210,17 +277,25 @@ def main(argv=None):
     from ui.theme import STYLESHEET
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(STYLESHEET)
+    from ui import cyber
+    cyber.install(app)   # köşesi kesik butonlar + glitch
     from ui.branding import app_icon
     app.setWindowIcon(app_icon())   # tüm pencerelerin başlık çubuğu ve görev çubuğu simgesi
     holder = {}
 
+    def show_chooser():
+        """Rol seçim ekranı (açılışta ve giriş ekranlarındaki 'Rol seçimine dön' ile)."""
+        holder.pop("controller", None)
+        holder["chooser"] = _chooser(launch)
+        holder["chooser"].show()
+
     def launch(role, chooser=None):
         if role == "egitmen":
             import main_instructor
-            holder["controller"] = main_instructor.start(app)
+            holder["controller"] = main_instructor.start(app, on_back=show_chooser)
         else:
             import main_student
-            holder["controller"] = main_student.start(app)
+            holder["controller"] = main_student.start(app, on_back=show_chooser)
         if chooser is not None:
             chooser.close()
 
@@ -229,8 +304,7 @@ def main(argv=None):
     elif "--ogrenci" in argv:
         launch("ogrenci")
     else:
-        holder["chooser"] = _chooser(launch)
-        holder["chooser"].show()
+        show_chooser()
     logging.getLogger("sinav.app").info("Uygulama açıldı (%s)", "exe" if is_frozen() else "kaynak")
     return app.exec()
 

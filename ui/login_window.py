@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from ui.auth_service import AuthError
 from ui.branding import UNIVERSITY, logo_label
+from ui.cyber import HazardStripe, HudBadge
 from ui.message_box import show_error, show_info
 
 
@@ -65,7 +66,8 @@ def build_brand_panel():
     )
     text.setObjectName("brandText")
     text.setWordWrap(True)
-    foot = QLabel("Yazılım Geliştirme I dönem projesi")
+    tag = HudBadge("KOÜ // Sınav.sys v1.0", "yellow")
+    foot = QLabel("YAZILIM GELİŞTİRME I // DÖNEM PROJESİ")
     foot.setObjectName("brandFoot")
 
     layout = QVBoxLayout(panel)
@@ -73,10 +75,12 @@ def build_brand_panel():
     layout.setSpacing(18)
     layout.addWidget(logo, alignment=Qt.AlignLeft)
     layout.addWidget(uni)
+    layout.addWidget(tag, alignment=Qt.AlignLeft)
     layout.addWidget(title)
     layout.addWidget(text)
     layout.addStretch()
     layout.addWidget(foot)
+    layout.addWidget(HazardStripe(10))
     return panel
 
 
@@ -86,11 +90,16 @@ class LoginWindow(QWidget):
     PAGE_LOGIN = 0
     PAGE_REGISTER = 1
 
-    def __init__(self, service, allow_register=True, change_server_callback=None):
+    def __init__(self, service, allow_register=True, change_server_callback=None,
+                 back_callback=None, role_title=None):
+        """back_callback: verilirse "Rol seçimine dön" bağlantısı görünür.
+        role_title: giriş başlığı (ör. "Eğitmen girişi")."""
         super().__init__()
         self.service = service
         self.allow_register = allow_register
         self.change_server_callback = change_server_callback
+        self.back_callback = back_callback
+        self.role_title = role_title or "Giriş yap"
         self.setWindowTitle("Sınav Sistemi - Giriş")
         self.setFixedSize(900, 620)
 
@@ -118,7 +127,7 @@ class LoginWindow(QWidget):
 
     def _build_login_page(self):
         page = QWidget()
-        title, hint = _heading("Giriş yap", "Kullanıcı adın ve şifrenle devam et.")
+        title, hint = _heading(self.role_title, "Kullanıcı adın ve şifrenle devam et.")
 
         self.login_username = QLineEdit()
         self.login_password = _password_edit()
@@ -134,11 +143,16 @@ class LoginWindow(QWidget):
         if self.change_server_callback:
             server_btn.clicked.connect(self.change_server_callback)
         server_btn.setVisible(self.change_server_callback is not None)
+        role_btn = _button("← Rol seçimine dön", "link")
+        if self.back_callback:
+            role_btn.clicked.connect(self.back_callback)
+        role_btn.setVisible(self.back_callback is not None)
 
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
         layout.addStretch()
+        layout.addWidget(HudBadge("Erişim // Kimlik doğrulama", "cyan"), alignment=Qt.AlignLeft)
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addSpacing(10)
@@ -148,6 +162,7 @@ class LoginWindow(QWidget):
         layout.addWidget(login_btn)
         layout.addWidget(register_btn)
         layout.addWidget(server_btn)
+        layout.addWidget(role_btn)
         layout.addStretch()
         return page
 

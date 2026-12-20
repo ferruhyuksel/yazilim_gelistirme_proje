@@ -200,10 +200,19 @@ def describe():
     return info.name if info else None
 
 
-def _clean_errors(text, workdir, source_name):
+def _clean_errors(text, workdir, source_name, family=None):
     text = text.replace(str(workdir) + os.sep, "").replace(str(workdir), "")
     text = text.replace(source_name, "kod.c")
     text = re.sub(r"[A-Za-z]:\\[^\s:]*\\", "", text)   # kalan mutlak yollar
+    if family == "msvc":
+        # cl.exe derlediği dosyanın adını tek başına bir satıra yazar; öğrenci için gereksiz.
+        lines = [ln for ln in text.splitlines() if ln.strip() != "kod.c"]
+        # "kod.c(12): error C2059" / "kod.c(12,5): ..." -> diğer derleyicilerle aynı "kod.c:12: ..."
+        text = "\n".join(
+            re.sub(r"^kod\.c\((\d+)(?:,(\d+))?\)\s*:",
+                   lambda m: f"kod.c:{m.group(1)}:" + (f"{m.group(2)}:" if m.group(2) else ""),
+                   ln)
+            for ln in lines)
     text = text.strip()
     if len(text) > MAX_ERROR_CHARS:
         text = text[:MAX_ERROR_CHARS] + "\n... (devamı kısaltıldı)"
@@ -266,7 +275,9 @@ def compile_c(source, workdir):
         try:
             output = raw.decode("utf-8")
         except UnicodeDecodeError:
-            output = raw.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
+            # cl.exe konsol (OEM) kod sayfasıyla yazar (Türkçe Windows'ta cp857)
+            codec = ("oem" if info.family == "msvc" else "mbcs") if os.name == "nt" else "latin-1"
+            output = raw.decode(codec, errors="replace")
         # zig'in kendi önbellek hatası (dosya kilidi, antivirüs taraması...) öğrencinin suçu
         # değildir: kısa bir beklemeden sonra derleme yeniden denenir.
         if (proc.returncode != 0 and info.family == "zig" and attempt < ZIG_CACHE_RETRIES
@@ -277,7 +288,7 @@ def compile_c(source, workdir):
         break
 
     ms = int((time.perf_counter() - started) * 1000)
-    cleaned = _clean_errors(output, workdir, src.name)
+    cleaned = _clean_errors(output, workdir, src.name, info.family)
     if proc.returncode != 0 or not exe.exists():
         return CompileResult(ok=False, compiler=info.name, errors=cleaned or "Derleme başarısız.",
                              ms=ms)

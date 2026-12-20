@@ -18,9 +18,9 @@ from ui.formatting import format_remaining
 from ui.message_box import ask_confirm, show_error
 
 _STATUS_COLORS = {
-    exam_db.STATUS_DRAFT: "#5B6677",
-    exam_db.STATUS_PUBLISHED: "#1E7A46",
-    exam_db.STATUS_CLOSED: "#8A93A3",
+    exam_db.STATUS_DRAFT: "#8C8875",
+    exam_db.STATUS_PUBLISHED: "#5CFF9D",
+    exam_db.STATUS_CLOSED: "#5A5A63",
 }
 
 

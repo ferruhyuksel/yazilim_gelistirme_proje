@@ -16,6 +16,7 @@ Eğitmen bilgisayarında çalışan TCP sunucusu.
 """
 
 import logging
+import os
 import secrets
 import socket
 import threading
@@ -97,7 +98,12 @@ class ExamServer:
         if self._running:
             return
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if os.name != "nt":
+            # Linux/macOS: kapanan sunucunun portu (TIME_WAIT) hemen yeniden kullanılabilsin.
+            # Windows'ta SO_REUSEADDR, port BAŞKA bir programda açıkken bile ikinci kez
+            # bağlanmaya izin verir (iki eğitmen uygulaması aynı portu paylaşır, öğrenciler
+            # rastgele birine düşer). Bu yüzden Windows'ta kullanılmaz; ikinci kopya hata alır.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind((self.host, self.port))
             sock.listen(50)

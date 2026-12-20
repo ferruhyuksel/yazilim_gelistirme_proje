@@ -18,7 +18,7 @@ from ui.grading_dialog import GradingDialog
 from ui.message_box import show_error
 from ui.report_dialog import ReportDialog
 
-_PENDING_COLOR = "#B45309"
+_PENDING_COLOR = "#FF9F1C"
 
 
 def _button(text, variant=None):

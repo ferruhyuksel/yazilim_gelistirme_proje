@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from common.net_utils import get_local_ip
 from ui.branding import UNIVERSITY, logo_label
+from ui.cyber import HudBadge
 from ui.change_password_dialog import ChangePasswordDialog
 from ui.formatting import format_remaining
 from ui.message_box import show_error, show_info
@@ -70,8 +71,7 @@ class BasePanel(QMainWindow):
         name = QLabel(self.user["full_name"])
         name.setObjectName("userName")
         name.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        role = QLabel(self._role_text())
-        role.setObjectName("userRole")
+        role = HudBadge(self._role_text(), "yellow")
         role.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         info = QVBoxLayout()
         info.setSpacing(0)
@@ -83,7 +83,13 @@ class BasePanel(QMainWindow):
         pw_btn.clicked.connect(self._change_password)
         logout_btn = QPushButton("Çıkış yap")
         logout_btn.setCursor(Qt.PointingHandCursor)
+        logout_btn.setToolTip("Hesaptan çıkar, giriş ekranına döner")
         logout_btn.clicked.connect(self.logout_requested.emit)
+        quit_btn = QPushButton("Uygulamayı kapat")
+        quit_btn.setProperty("variant", "danger")
+        quit_btn.setCursor(Qt.PointingHandCursor)
+        quit_btn.setToolTip("Uygulamayı tamamen kapatır")
+        quit_btn.clicked.connect(self._quit_app)
 
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(28, 14, 28, 14)
@@ -95,7 +101,18 @@ class BasePanel(QMainWindow):
         layout.addSpacing(8)
         layout.addWidget(pw_btn)
         layout.addWidget(logout_btn)
+        layout.addWidget(quit_btn)
         return bar
+
+    QUIT_TEXT = "Uygulama kapanacak. Emin misin?"
+
+    def _quit_app(self):
+        """'Uygulamayı kapat': onay alınca tüm uygulamayı kapatır. Kapanırken sunucu (eğitmen)
+        ya da ağ bağlantısı (öğrenci) aboutToQuit ile düzgünce kapatılır."""
+        from PySide6.QtWidgets import QApplication
+        from ui.message_box import ask_confirm
+        if ask_confirm(self, "Uygulamayı kapat", self.QUIT_TEXT, "Kapat", danger=True):
+            QApplication.quit()
 
     def _build_body(self):
         body = QWidget()
@@ -136,6 +153,8 @@ class BasePanel(QMainWindow):
 class InstructorPanel(BasePanel):
     TITLE = "Eğitmen paneli"
     ROLE_LABEL = "Eğitmen"
+    QUIT_TEXT = ("Uygulama kapanacak ve sunucu duracak. Bağlı öğrenciler bağlantıyı kaybeder; "
+                 "süren bir sınav varsa öğrenciler cevap gönderemez. Emin misin?")
     HINT = ("Sınav hazırlayıp yayınla, C kodlama sorularını otomatik derle ve karmaşıklık "
             "analiziyle puanla, Sonuçlar sekmesinde sınıf raporlarını incele.")
 
@@ -164,8 +183,7 @@ class InstructorPanel(BasePanel):
 
         title = QLabel("Sunucu")
         title.setObjectName("sectionTitle")
-        status = QLabel("● Çalışıyor")
-        status.setObjectName("statusOk")
+        status = HudBadge("● Sunucu aktif", "ok")
         head = QHBoxLayout()
         head.addWidget(title)
         head.addStretch()
@@ -251,6 +269,7 @@ class InstructorPanel(BasePanel):
 class StudentPanel(BasePanel):
     TITLE = "Öğrenci paneli"
     ROLE_LABEL = "Öğrenci"
+    QUIT_TEXT = ("Uygulama kapanacak. Gönderilmemiş sınav cevapların varsa kaybolur. Emin misin?")
     HINT = "Eğitmenin yayınladığı sınavlar aşağıda görünür. Bir sınavı seçip \"Sınava gir\" de."
 
     POLL_INTERVAL_MS = 3000

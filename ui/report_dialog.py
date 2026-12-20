@@ -47,6 +47,7 @@ class ReportDialog(QDialog):
         subtitle.setObjectName("countLabel")
 
         self.browser = QTextBrowser()
+        self.browser.setObjectName("paper")
         self.browser.setHtml(self.html)
 
         html_btn = _button("HTML olarak kaydet")

@@ -8,5 +8,6 @@ logs/*.log
 build/
 dist/
 SinavSistemi.exe
+SinavSistemi_Kurulum.exe
 SinavSistemi_dosyalari/
 logs/*.txt

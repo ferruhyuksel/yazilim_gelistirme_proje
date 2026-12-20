@@ -4,13 +4,14 @@ ui/connect_window.py
 Son girilen adres hatırlanır.
 """
 
-from PySide6.QtCore import QSettings, Signal
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget,
 )
 
 from common.protocol import DEFAULT_PORT
 from ui.auth_service import AuthError
+from ui.cyber import HudBadge
 from ui.login_window import _button, _field, _heading, build_brand_panel
 from ui.message_box import show_error
 
@@ -18,8 +19,9 @@ from ui.message_box import show_error
 class ConnectWindow(QWidget):
     connected = Signal()
 
-    def __init__(self, connect_func):
-        """connect_func(host, port): başarısızsa AuthError fırlatır."""
+    def __init__(self, connect_func, back_callback=None):
+        """connect_func(host, port): başarısızsa AuthError fırlatır.
+        back_callback: verilirse "Rol seçimine dön" bağlantısı görünür."""
         super().__init__()
         self.connect_func = connect_func
         self.setWindowTitle("Sınav Sistemi - Sunucuya bağlan")
@@ -54,6 +56,7 @@ class ConnectWindow(QWidget):
         layout.setContentsMargins(56, 40, 56, 40)
         layout.setSpacing(18)
         layout.addStretch()
+        layout.addWidget(HudBadge("Ağ // Sunucu bağlantısı", "cyan"), alignment=Qt.AlignLeft)
         layout.addWidget(title)
         layout.addWidget(hint)
         layout.addSpacing(10)
@@ -61,6 +64,10 @@ class ConnectWindow(QWidget):
         layout.addSpacing(6)
         layout.addWidget(self.connect_btn)
         layout.addWidget(note)
+        if back_callback is not None:
+            back_btn = _button("← Rol seçimine dön", "link")
+            back_btn.clicked.connect(back_callback)
+            layout.addWidget(back_btn)
         layout.addStretch()
 
         root = QHBoxLayout(self)

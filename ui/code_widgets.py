@@ -8,6 +8,7 @@ C kodu için ortak arayüz parçaları:
 
 import re
 
+from ui.theme import COLORS
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import (
@@ -38,15 +39,15 @@ class CHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
         self._rules = [
-            (re.compile(r"\b(" + "|".join(KEYWORDS) + r")\b"), _fmt("#8A2BE2", bold=True)),
-            (re.compile(r"\b(" + "|".join(TYPES) + r")\b"), _fmt("#1F5FBF", bold=True)),
+            (re.compile(r"\b(" + "|".join(KEYWORDS) + r")\b"), _fmt(COLORS["magenta"], bold=True)),
+            (re.compile(r"\b(" + "|".join(TYPES) + r")\b"), _fmt(COLORS["cyan"], bold=True)),
             (re.compile(r"\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?[uUlLfF]*\b|\b0[xX][0-9a-fA-F]+\b"),
-             _fmt("#B45309")),
-            (re.compile(r"^\s*#\s*\w+.*$"), _fmt("#6B7280")),
-            (re.compile(r'"(\\.|[^"\\])*"|\'(\\.|[^\'\\])\''), _fmt("#1E7A46")),
-            (re.compile(r"//[^\n]*"), _fmt("#6B7280", italic=True)),
+             _fmt(COLORS["primary"])),
+            (re.compile(r"^\s*#\s*\w+.*$"), _fmt(COLORS["warning"])),
+            (re.compile(r'"(\\.|[^"\\])*"|\'(\\.|[^\'\\])\''), _fmt(COLORS["success"])),
+            (re.compile(r"//[^\n]*"), _fmt("#6E6B5E", italic=True)),
         ]
-        self._comment = _fmt("#6B7280", italic=True)
+        self._comment = _fmt("#6E6B5E", italic=True)
         self._start = re.compile(r"/\*")
         self._end = re.compile(r"\*/")
 
@@ -91,6 +92,7 @@ class CodeEdit(QPlainTextEdit):
         self.setFont(font)
         self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * 4)
+        self.setObjectName("codeEditor")
         self.setStyleSheet("QPlainTextEdit { font-size: 14px; padding: 8px 10px; }")
         self._highlighter = CHighlighter(self.document())
 
@@ -110,7 +112,7 @@ class CodeEdit(QPlainTextEdit):
         super().keyPressEvent(event)
 
 
-STATUS_COLORS = {"passed": "#1E7A46", "failed": "#B3261E"}
+STATUS_COLORS = {"passed": COLORS["success"], "failed": COLORS["danger"]}
 
 
 class TestResultsWidget(QWidget):
@@ -123,7 +125,8 @@ class TestResultsWidget(QWidget):
         self.errors = QPlainTextEdit()
         self.errors.setReadOnly(True)
         self.errors.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
-        self.errors.setStyleSheet("QPlainTextEdit { font-size: 13px; color: #B3261E; }")
+        self.errors.setObjectName("terminal")
+        self.errors.setStyleSheet(f"QPlainTextEdit {{ font-size: 13px; color: {COLORS['danger']}; }}")
         self.errors.setMaximumHeight(170)
         self.errors.hide()
 
@@ -205,7 +208,7 @@ class TestResultsWidget(QWidget):
         self._repolish()
         if comp.get("warnings"):
             self.errors.setPlainText("Uyarılar:\n" + comp["warnings"])
-            self.errors.setStyleSheet("QPlainTextEdit { font-size: 13px; color: #B45309; }")
+            self.errors.setStyleSheet(f"QPlainTextEdit {{ font-size: 13px; color: {COLORS['warning']}; }}")
             self.errors.show()
         else:
             self.errors.hide()
@@ -216,7 +219,7 @@ class TestResultsWidget(QWidget):
             for col, value in enumerate(cells):
                 item = QTableWidgetItem(value)
                 if col == 2:
-                    item.setForeground(QColor(STATUS_COLORS.get(t["status"], "#B45309")))
+                    item.setForeground(QColor(STATUS_COLORS.get(t["status"], COLORS["warning"])))
                 self.table.setItem(row, col, item)
         self.table.show()
         self.detail.hide()

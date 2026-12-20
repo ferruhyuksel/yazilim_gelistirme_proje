@@ -25,7 +25,8 @@ from ui.theme import STYLESHEET
 
 
 class StudentController:
-    def __init__(self):
+    def __init__(self, on_back=None):
+        self.on_back = on_back   # verilirse "Rol seçimine dön" bağlantıları görünür
         self.client = NetworkClient()
         self.service = NetworkAuthService(self.client)
         self.exam_service = NetworkExamService(self.client)
@@ -40,7 +41,8 @@ class StudentController:
     # --- bağlantı ---
 
     def show_connect(self):
-        self.connect_window = ConnectWindow(self._connect)
+        self.connect_window = ConnectWindow(
+            self._connect, back_callback=self.back_from_connect if self.on_back else None)
         self.connect_window.connected.connect(self.on_connected)
         self.connect_window.show()
 
@@ -55,6 +57,17 @@ class StudentController:
         self.connect_window.close()
         self.connect_window = None
 
+    def back_from_connect(self):
+        self.connect_window.close()
+        self.connect_window = None
+        self.on_back()
+
+    def back_from_login(self):
+        self.client.close()
+        self.login_window.close()
+        self.login_window = None
+        self.on_back()
+
     def back_to_connect(self):
         """Giriş ekranındaki 'Sunucuyu değiştir' bağlantısı (bağlantı koptuysa da buradan dönülür)."""
         self.client.close()
@@ -68,6 +81,8 @@ class StudentController:
         self.login_window = LoginWindow(
             self.service, allow_register=True,
             change_server_callback=self.back_to_connect,
+            back_callback=self.back_from_login if self.on_back else None,
+            role_title="Öğrenci girişi",
         )
         self.login_window.login_success.connect(self.on_login_success)
         self.login_window.show()
@@ -77,8 +92,8 @@ class StudentController:
             self.service.logout()
             show_error(
                 self.login_window, "Yetkisiz giriş",
-                "Bu uygulama yalnızca öğrenci hesapları içindir. "
-                "Eğitmenler eğitmen uygulamasını kullanmalı.",
+                "Bu ekran yalnızca öğrenci hesapları içindir. Eğitmenler rol seçim "
+                "ekranından eğitmen seçeneğini kullanmalı.",
             )
             return
 
@@ -100,9 +115,9 @@ class StudentController:
         old_panel.close()
 
 
-def start(app):
+def start(app, on_back=None):
     """Öğrenci uygulamasını mevcut QApplication içinde başlatır (app.py de kullanır)."""
-    controller = StudentController()
+    controller = StudentController(on_back)
     app.aboutToQuit.connect(controller.client.close)
     controller.show_connect()
     return controller
@@ -111,6 +126,8 @@ def start(app):
 def main():
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
+    from ui import cyber
+    cyber.install(app)   # köşesi kesik butonlar + glitch
     from ui.branding import app_icon
     app.setWindowIcon(app_icon())
     controller = start(app)  # noqa: F841  (pencere açık kaldıkça yaşamalı)

@@ -48,6 +48,7 @@ class LogView(QWidget):
         head.addWidget(self.pdf_btn)
 
         self.text = QPlainTextEdit()
+        self.text.setObjectName("terminal")
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))

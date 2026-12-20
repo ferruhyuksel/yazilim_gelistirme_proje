@@ -48,7 +48,7 @@ def _answer_box(text, muted=False):
     label.setWordWrap(True)
     label.setTextInteractionFlags(Qt.TextSelectableByMouse)
     if muted:
-        label.setStyleSheet("color: #5B6677;")
+        label.setStyleSheet("color: #8C8875;")
     layout = QVBoxLayout(box)
     layout.setContentsMargins(14, 12, 14, 12)
     layout.addWidget(label)
@@ -158,6 +158,7 @@ class AnswerCard(QFrame):
         self.layout_.addWidget(editor)
         self.layout_.addWidget(_caption("Derleme, test ve karmaşıklık raporu"))
         browser = QTextBrowser()
+        browser.setObjectName("paper")
         browser.setHtml(reports.answer_report_html(a))
         browser.setMinimumHeight(340)
         self.layout_.addWidget(browser)

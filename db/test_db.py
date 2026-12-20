@@ -132,6 +132,38 @@ def main():
             assert got is expected, (password, got)
     print("[OK] Eski veritabanı: varsayılan şifreli eğitmen işaretlendi, değişmiş şifreli işaretlenmedi")
 
+    # Ortak veri klasörü: exe yanındaki eski veritabanı ilk açılışta oraya kopyalanır,
+    # ortak klasörde zaten veritabanı varsa ona dokunulmaz
+    import os
+    from common import paths
+    with tempfile.TemporaryDirectory() as tmp:
+        legacy = Path(tmp) / "eski_exe_klasoru"
+        (legacy / "db").mkdir(parents=True)
+        (legacy / "logs").mkdir()
+        (legacy / "db" / "exam_system.db").write_bytes(b"ESKI-VERITABANI")
+        (legacy / "logs" / "submissions.log").write_text("eski log\n", encoding="utf-8")
+        orig_app_dir, orig_env = paths.app_dir, os.environ.get("SINAV_VERI_KLASORU")
+        paths.app_dir = lambda: legacy
+        try:
+            os.environ["SINAV_VERI_KLASORU"] = str(Path(tmp) / "ortak")
+            paths._migrated["done"] = False
+            db_path = paths.db_dir() / "exam_system.db"
+            assert db_path.read_bytes() == b"ESKI-VERITABANI"
+            assert (paths.log_dir() / "submissions.log").read_text(encoding="utf-8") == "eski log\n"
+            assert (legacy / "db" / "exam_system.db").exists()   # eski dosya silinmez
+            db_path.write_bytes(b"YENI")
+            paths._migrated["done"] = False
+            paths.db_dir()
+            assert db_path.read_bytes() == b"YENI"
+        finally:
+            paths.app_dir = orig_app_dir
+            paths._migrated["done"] = True
+            if orig_env is None:
+                os.environ.pop("SINAV_VERI_KLASORU", None)
+            else:
+                os.environ["SINAV_VERI_KLASORU"] = orig_env
+    print("[OK] Eski veritabanı ortak klasöre kopyalandı; ortak klasördeki veritabanının üstüne yazılmadı")
+
     print("\nTüm testler geçti.")
 
 

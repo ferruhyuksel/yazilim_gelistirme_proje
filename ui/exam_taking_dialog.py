@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from client.network_exam_service import ServiceError
 from common.protocol import ERR_ALREADY_SUBMITTED as ALREADY_SUBMITTED
 from ui.branding import logo_label
+from ui.cyber import HudBadge
 from ui.code_widgets import CodeEdit, TestResultsWidget
 from ui.formatting import format_remaining
 from ui.message_box import ask_confirm, show_error, show_info
@@ -149,10 +150,8 @@ class ExamTakingDialog(QDialog):
         bar.setObjectName("topBar")
         title = QLabel(self.exam["title"])
         title.setObjectName("appName")
-        self.progress_label = QLabel()
-        self.progress_label.setObjectName("userRole")
-        timer_caption = QLabel("Kalan süre")
-        timer_caption.setObjectName("userRole")
+        self.progress_label = HudBadge("", "cyan")
+        timer_caption = HudBadge("Kalan süre", "yellow")
         timer_caption.setAlignment(Qt.AlignRight)
         self.timer_label = QLabel()
         self.timer_label.setObjectName("examTimer")

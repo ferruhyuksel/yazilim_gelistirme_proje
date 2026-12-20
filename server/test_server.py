@@ -47,6 +47,15 @@ def main():
         port = server.port
         print(f"[OK] Sunucu başladı (port {port})")
 
+        # Aynı portta ikinci sunucu (ör. uygulama iki kez açıldı) başlayamamalı
+        second = ExamServer(host="127.0.0.1", port=port)
+        try:
+            second.start()
+            second.stop()
+            raise AssertionError("İkinci sunucu aynı portu aldı")
+        except OSError:
+            print("[OK] Aynı portta ikinci sunucu başlatılamadı (port kullanımda)")
+
         c1, c2 = NetworkClient(), NetworkClient()
         c1.connect("127.0.0.1", port)
         c2.connect("127.0.0.1", port)

@@ -25,7 +25,8 @@ from ui.theme import STYLESHEET
 
 
 class InstructorController:
-    def __init__(self):
+    def __init__(self, on_back=None):
+        self.on_back = on_back   # verilirse giriş ekranında "Rol seçimine dön" görünür
         db.init_db()
         self.service = LocalAuthService()
         self.session = Session()
@@ -34,9 +35,17 @@ class InstructorController:
         self.panel = None
 
     def show_login(self):
-        self.login_window = LoginWindow(self.service, allow_register=False)
+        self.login_window = LoginWindow(
+            self.service, allow_register=False,
+            back_callback=self.back if self.on_back else None, role_title="Eğitmen girişi")
         self.login_window.login_success.connect(self.on_login_success)
         self.login_window.show()
+
+    def back(self):
+        """Rol seçim ekranına dön (sunucu yalnızca girişten sonra başlar)."""
+        self.login_window.close()
+        self.login_window = None
+        self.on_back()
 
     def on_login_success(self, user):
         if user["role"] != db.ROLE_INSTRUCTOR:
@@ -86,10 +95,10 @@ class InstructorController:
             self.server = None
 
 
-def start(app):
+def start(app, on_back=None):
     """Eğitmen uygulamasını mevcut QApplication içinde başlatır (app.py de kullanır).
     Dönen controller, uygulama açık kaldıkça referansı tutulmalıdır."""
-    controller = InstructorController()
+    controller = InstructorController(on_back)
     app.aboutToQuit.connect(controller.shutdown)
     controller.show_login()
     return controller
@@ -103,6 +112,8 @@ def main():
     )
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
+    from ui import cyber
+    cyber.install(app)   # köşesi kesik butonlar + glitch
     from ui.branding import app_icon
     app.setWindowIcon(app_icon())
     controller = start(app)  # noqa: F841  (pencere açık kaldıkça yaşamalı)
