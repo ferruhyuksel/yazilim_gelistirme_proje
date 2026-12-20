@@ -1,0 +1,3 @@
+Kocaeli Üniversitesi logosunu bu klasöre kou_logo.png adıyla koyun.
+Kare, şeffaf arka planlı bir PNG önerilir (en az 256x256 piksel).
+Dosya yoksa uygulama yerine 'KOÜ' yazılı bir rozet gösterir.

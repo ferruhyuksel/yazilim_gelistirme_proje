@@ -1,7 +1,7 @@
 """
 ui/report_dialog.py
 Sınavın sınıf bazlı ve öğrenci bazlı doğruluk, süre, bellek ve karmaşıklık raporu.
-HTML (yazdırılabilir, tüm kod raporları dahil) ve CSV (Excel uyumlu) dışa aktarım sunar.
+HTML (yazdırılabilir, tüm kod raporları dahil), PDF ve CSV (Excel uyumlu) dışa aktarım sunar.
 """
 
 from pathlib import Path
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from db import reports
 from ui.message_box import show_error, show_info
+from ui.pdf_export import html_to_pdf
 
 
 def _button(text, variant=None):
@@ -50,6 +51,8 @@ class ReportDialog(QDialog):
 
         html_btn = _button("HTML olarak kaydet")
         html_btn.clicked.connect(self._save_html)
+        pdf_btn = _button("PDF olarak kaydet")
+        pdf_btn.clicked.connect(self._save_pdf)
         csv_btn = _button("CSV (Excel) olarak kaydet")
         csv_btn.clicked.connect(self._save_csv)
         close_btn = _button("Kapat", "primary")
@@ -58,6 +61,7 @@ class ReportDialog(QDialog):
         footer = QHBoxLayout()
         footer.setSpacing(10)
         footer.addWidget(html_btn)
+        footer.addWidget(pdf_btn)
         footer.addWidget(csv_btn)
         footer.addStretch()
         footer.addWidget(close_btn)
@@ -88,6 +92,22 @@ class ReportDialog(QDialog):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
         show_info(self, "Rapor kaydedildi", f"HTML raporu kaydedildi:\n{path}")
+
+    def _save_pdf(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "PDF raporu kaydet", f"{self._safe_name()}_rapor.pdf", "PDF Dosyaları (*.pdf)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        try:
+            html_to_pdf(self.html, path, landscape=False)
+        except OSError as e:
+            show_error(self, "Kaydedilemedi", str(e))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        show_info(self, "Rapor kaydedildi", f"PDF raporu kaydedildi:\n{path}")
 
     def _save_csv(self):
         path, _ = QFileDialog.getSaveFileName(

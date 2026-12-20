@@ -28,10 +28,12 @@ def _field(label_text, edit):
 
 
 class ChangePasswordDialog(QDialog):
-    def __init__(self, service, user_id, parent=None):
+    def __init__(self, service, user_id, parent=None, forced=False):
+        """forced=True: ilk girişte zorunlu değişiklik. Vazgeçilirse giriş tamamlanmaz."""
         super().__init__(parent)
         self.service = service
         self.user_id = user_id
+        self.forced = forced
         self.setWindowTitle("Şifre değiştir")
         self.setMinimumWidth(440)
 
@@ -39,13 +41,20 @@ class ChangePasswordDialog(QDialog):
         self.new_edit = _password_edit()
         self.new_edit2 = _password_edit()
 
-        title = QLabel("Şifre değiştir")
+        title = QLabel("Şifreni değiştirmelisin" if forced else "Şifre değiştir")
         title.setObjectName("formTitle")
+        hint = QLabel(
+            "Bu hesap herkesin bildiği varsayılan şifreyi kullanıyor. Devam etmeden önce yeni "
+            "bir şifre belirle (en az 6 karakter). Vazgeçersen giriş yapılmaz."
+        ) if forced else None
+        if hint is not None:
+            hint.setObjectName("formHint")
+            hint.setWordWrap(True)
 
         save_btn = QPushButton("Kaydet")
         save_btn.setProperty("variant", "primary")
         save_btn.clicked.connect(self._on_ok)
-        cancel_btn = QPushButton("Vazgeç")
+        cancel_btn = QPushButton("Girişe dön" if forced else "Vazgeç")
         cancel_btn.clicked.connect(self.reject)
 
         buttons = QHBoxLayout()
@@ -57,6 +66,8 @@ class ChangePasswordDialog(QDialog):
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(16)
         layout.addWidget(title)
+        if hint is not None:
+            layout.addWidget(hint)
         layout.addLayout(_field("Mevcut şifre", self.old_edit))
         layout.addLayout(_field("Yeni şifre", self.new_edit))
         layout.addLayout(_field("Yeni şifre (tekrar)", self.new_edit2))

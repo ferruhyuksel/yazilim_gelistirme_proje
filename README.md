@@ -42,7 +42,7 @@ Eğitmen uygulaması (sunucuyu ve veritabanını başlatır):
 ```bash
 python main_instructor.py
 ```
-Varsayılan eğitmen hesabı: `egitmen` / `egitmen123` (ilk girişte şifre değişikliği istenir).
+Varsayılan eğitmen hesabı: `egitmen` / `egitmen123` (ilk girişte şifre değişikliği zorunludur; yeni şifre belirlenmeden panel açılmaz).
 
 Öğrenci uygulaması:
 ```bash
@@ -51,6 +51,18 @@ python main_student.py
 Bağlantı ekranına eğitmen bilgisayarının yerel IP adresi ve port (`5050`) girilir.
 
 Yerel ağda bağlantı engellenirse eğitmen bilgisayarında `5050/tcp` portuna izin verilmelidir (ör. Linux'ta `sudo ufw allow 5050/tcp`).
+
+## Hazır soru bankası ve demo
+
+- 100 soruluk soru bankası (56 çoktan seçmeli, 29 klasik, 15 C kodlama; 7 kategori):
+  `python -m demo.seed_soru_bankasi` ya da `SinavSistemi.exe --soru-yukle`. Aynı soruyu iki kez eklemez.
+- Sunum için demo sınavı: `python -m demo.seed_demo` ya da `SinavSistemi.exe --demo-yukle`.
+
+## Logo
+
+Ekranlarda gösterilen Kocaeli Üniversitesi logosu `assets/kou_logo.png` dosyasından okunur
+(kare, şeffaf arka planlı PNG önerilir). Dosya yoksa yerine "KOÜ" yazılı bir rozet çizilir.
+Exe'yi yeniden oluşturmadan değiştirmek için dosyayı exe'nin yanındaki `assets` klasörüne koymak yeterlidir.
 
 ## Testler
 
@@ -66,6 +78,9 @@ python -m server.test_server_exams
 python -m server.test_server_submit
 python -m judge.test_judge
 python -m server.test_server_code
+python -m server.test_server_resume
+python -m server.test_isterler
+python -m demo.test_soru_bankasi
 ```
 
 ## Klasör Yapısı
@@ -84,5 +99,6 @@ python -m server.test_server_code
 - Öğrenci C kodları eğitmen bilgisayarında ayrı bir sanal makine veya konteyner içinde değil, doğrudan işletim sistemi süreci olarak çalıştırılır. Süre aşımı, bellek sınırı ve çıktı limiti yalnızca hatalı veya aşırı kaynak tüketen kodları durdurmak içindir; tam bir güvenlik kum havuzu değildir.
 - Zaman ve yer karmaşıklığı analizi deneysel ölçüme dayalıdır. Çok küçük/hızlı programlar ölçüm gürültüsünün altında kalabilir; bu durumda sistem en küçük anlamlı sınıfı (`O(1)`) bildirir ve ölçüm notunu rapora ekler.
 - Karmaşıklık analizi tanımlı girdi şablonlarıyla (`N`, `dizi`, `metin`) çalışır; sorunun girdi biçimi seçilen şablonla uyumlu olmalıdır.
+- Öğrenci uygulaması bağlantı koparsa kendiliğinden yeniden bağlanır ve oturumu sürdürür (tekrar giriş gerekmez). Eğitmen uygulaması yeniden başlatılırsa oturumlar silinir, öğrenci tekrar giriş yapar; uygulama açık kaldıkça cevaplar korunur.
 - Aynı kullanıcı adıyla birden fazla bilgisayardan eşzamanlı giriş engellenmemektedir.
 - Yayınlanan sınavlar ağdaki tüm öğrencilere açılır; sınıf ayrımı sonuç ve raporlama aşamasında yapılır.

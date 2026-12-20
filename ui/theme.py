@@ -49,6 +49,9 @@ QWidget {
     font-size: 15px;
 }
 QMainWindow, QDialog { background: $bg; }
+/* Düz QWidget üst pencereler (ör. açılıştaki rol seçim ekranı): Windows koyu temasında
+   arka plan koyu kalmasın */
+QWidget#appChooser { background: $bg; }
 QLabel { background: transparent; }
 
 QLineEdit, QPlainTextEdit, QDoubleSpinBox, QSpinBox, QComboBox {
@@ -101,6 +104,10 @@ QLabel#fieldLabel { font-size: 13px; font-weight: 600; }
 
 QFrame#topBar { background: $surface; border-bottom: 1px solid $border; }
 QLabel#appName { font-size: 19px; font-weight: 700; }
+QLabel#appSubName { color: $muted; font-size: 12px; }
+QLabel#brandLogo { background: #FFFFFF; border-radius: 14px; padding: 8px; }
+QLabel#brandUni { color: #FFFFFF; font-size: 15px; font-weight: 600; }
+QLabel#chooserUni { color: $muted; font-size: 16px; font-weight: 600; }
 QLabel#userName { font-weight: 600; }
 QLabel#userRole { color: $muted; font-size: 13px; }
 

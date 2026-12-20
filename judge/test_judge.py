@@ -86,6 +86,39 @@ def test_real_c_compiler():
         res = compiler.compile_c("int main(void) { int x = ; return 0; }", d)
         _assert(not res.ok and bool(res.errors), "Söz dizimi hatası derlemede yakalandı")
 
+    # Derleyici önbelleği ısıtma: bir kez çalışır, başarıyla biter
+    compiler.warm_up(background=False)
+    status = compiler.warm_up_status()
+    _assert(status["done"] and status["ok"], f"Derleyici önbelleği hazırlandı ({status['ms']} ms)")
+    compiler.warm_up(background=False)   # ikinci çağrı yeniden derlemez
+    _assert(compiler.warm_up_status() == status, "Önbellek ısıtma süreç başına bir kez çalıştı")
+
+    # zig'in geçici önbellek hatası yeniden denenir; öğrencinin söz dizimi hatası denenmez
+    if compiler.find_compiler().family == "zig":
+        import subprocess
+        real_run = subprocess.run
+        calls = {"n": 0}
+
+        def flaky_run(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return subprocess.CompletedProcess(
+                    args[0], 1, b"", b"error: sub-compilation of mingw-w64 libmingw32.lib failed\n"
+                                     b"note: checking cache failed: manifest_create Unexpected\n")
+            return real_run(*args, **kwargs)
+
+        compiler.subprocess.run = flaky_run
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                ok = compiler.compile_c("int main(void) { return 0; }\n", d)
+            calls["n"] = 99   # sonraki çağrılar gerçek derleyiciye gider
+            with tempfile.TemporaryDirectory() as d:
+                bad = compiler.compile_c("int main(void) { int x = ; }\n", d)
+        finally:
+            compiler.subprocess.run = real_run
+        _assert(ok.ok, "zig önbellek hatası yeniden denenince derleme başarılı oldu")
+        _assert(not bad.ok and calls["n"] == 100, "Öğrencinin söz dizimi hatası yeniden denenmedi")
+
     # 2. Doğru çalışan program + test senaryoları + O(n) zaman / O(1) yer
     code_linear = r"""
 #include <stdio.h>
@@ -145,6 +178,29 @@ int main(void) {
     _assert(rep2["compile"]["ok"] and rep2["passed"] == 2, "O(n²) kod derlendi ve testleri geçti")
     t_quad = rep2["complexity"]["time"]["measured"]
     _assert(t_quad in ("O(n²)", "O(n³)"), f"Karesel kod zaman sınıfı: {t_quad}")
+    # Süre sınırına erken takılan yavaş kodun O(n) belleği ek bellek ölçümüyle yakalanmalı
+    s_quad = rep2["complexity"]["space"]["measured"]
+    _assert(s_quad == "O(n)", f"Yavaş kodun dizi belleği ek ölçümle bulundu: {s_quad}")
+
+    # 3b. O(n²) zaman ama diziyi saklamayan (sabit bellekli) kod: ek ölçüm yanlış alarm vermemeli
+    code_quad_const = r"""
+#include <stdio.h>
+int main(void) {
+    int n;
+    if (scanf("%d", &n) != 1) return 0;
+    long long s = 0, x;
+    for (int i = 0; i < n; i++) { scanf("%lld", &x); s += x; }
+    volatile long long sink = 0;
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n; j++)
+            sink += (i ^ j);
+    printf("%lld\n", s);
+    return 0;
+}
+"""
+    rep3 = grader.evaluate(code_quad_const, q, tests, analyze_complexity=True)
+    s_const = rep3["complexity"]["space"]["measured"]
+    _assert(s_const == "O(1)", f"Diziyi saklamayan yavaş kodun yer sınıfı: {s_const}")
 
     # 4. Sonsuz döngü -> timeout
     code_inf = "int main(void) { while (1) {} return 0; }\n"

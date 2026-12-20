@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.auth_service import AuthError
+from ui.branding import UNIVERSITY, logo_label
 from ui.message_box import show_error, show_info
 
 
@@ -53,6 +54,9 @@ def build_brand_panel():
     panel.setObjectName("brandPanel")
     panel.setFixedWidth(330)
 
+    logo = logo_label(96, "brandLogo")
+    uni = QLabel(UNIVERSITY)
+    uni.setObjectName("brandUni")
     title = QLabel("Sınav\nSistemi")
     title.setObjectName("brandTitle")
     text = QLabel(
@@ -65,8 +69,10 @@ def build_brand_panel():
     foot.setObjectName("brandFoot")
 
     layout = QVBoxLayout(panel)
-    layout.setContentsMargins(40, 56, 40, 40)
+    layout.setContentsMargins(40, 40, 40, 40)
     layout.setSpacing(18)
+    layout.addWidget(logo, alignment=Qt.AlignLeft)
+    layout.addWidget(uni)
     layout.addWidget(title)
     layout.addWidget(text)
     layout.addStretch()

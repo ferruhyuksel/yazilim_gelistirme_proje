@@ -7,34 +7,49 @@ Eğitmen bilgisayarında çalışan TCP sunucusu.
 - Kimlik doğrulama TOKEN ile yapılır. Token yalnızca girişin yapıldığı bağlantıda
   geçerlidir. Kullanıcı kimliği istemciden alınmaz, token'dan sunucu bulur.
 - Rol sunucuda sabitlenir: ağdan gelen kayıt isteği her zaman ÖĞRENCİ oluşturur.
+- Bağlantı koparsa oturum hemen silinmez, "askıda" kalır. İstemci yeni bir bağlantıdan
+  RESUME isteğiyle (token ile) aynı oturumu sürdürür; böylece WiFi kesintisinde öğrenci
+  sınavdan atılmaz. Askıdaki oturum SESSION_RESUME_SECONDS sonra silinir.
+- "Derle ve test et" (RUN_CODE) arka planda çalışır: istek hemen job_id ile döner, istemci
+  sonucu RUN_RESULT ile sorar. Böylece uzun süren bir kod denemesi aynı bağlantıdaki
+  sınav gönderimini bekletmez.
 """
 
 import logging
 import secrets
 import socket
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
 from common import protocol as p
+from common.paths import log_dir as app_log_dir
 from db import database as db
 from db import exams as exam_db
 from db import question_bank as qb_db
 from db import submissions as sub_db
 from judge import grader
+from judge.compiler import warm_up
 from server.grading import GradingWorker
 
 log = logging.getLogger("sinav.server")
 
-# Gönderim logları proje kökündeki logs/ klasörüne yazılır
-DEFAULT_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+# Gönderim logları proje kökündeki (exe'den çalışırken exe'nin yanındaki) logs/ klasörüne yazılır
+DEFAULT_LOG_DIR = app_log_dir()
 
 
 MAX_CONCURRENT_RUNS = 2   # aynı anda en fazla bu kadar öğrenci kodu derlenip çalıştırılır
+SESSION_RESUME_SECONDS = 12 * 3600   # bağlantısı kopan oturum bu kadar süre sürdürülebilir
+RUN_JOB_KEEP_SECONDS = 15 * 60       # sonucu alınmayan kod denemeleri bu süre sonra silinir
 
 
 class RequestError(Exception):
     """İsteğin reddedilme sebebi. Mesajı istemciye aynen iletilir."""
+
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 class ExamServer:
@@ -49,7 +64,9 @@ class ExamServer:
         self._lock = threading.Lock()   # _clients, _conns, _sessions için
         self._clients = {}   # client_id -> bilgi sözlüğü (arayüzde gösterilir)
         self._conns = {}     # client_id -> soket
-        self._sessions = {}  # token -> {"user": {...}, "cid": client_id}
+        # token -> {"user": {...}, "cid": client_id ya da None (askıda), "detached_at": monotonic}
+        self._sessions = {}
+        self._runs = {}      # job_id -> kod denemesi durumu (bkz. _h_run_code)
         self._next_id = 1
         self._run_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
         self.grader = GradingWorker(self._on_code_graded)
@@ -63,6 +80,8 @@ class ExamServer:
             p.GET_EXAM: self._h_get_exam,
             p.SUBMIT_EXAM: self._h_submit_exam,
             p.RUN_CODE: self._h_run_code,
+            p.RUN_RESULT: self._h_run_result,
+            p.RESUME: self._h_resume,
         }
 
     # ------------------------------------------------------------------
@@ -92,6 +111,8 @@ class ExamServer:
         self._thread = threading.Thread(target=self._accept_loop, daemon=True, name="accept")
         self._thread.start()
         self.grader.start()
+        # İlk öğrenci derlemesi beklemesin diye derleyici önbelleği arka planda hazırlanır
+        warm_up(background=True)
         log.info("Sunucu başladı: %s:%s", self.host, self.port)
 
     def stop(self):
@@ -176,8 +197,12 @@ class ExamServer:
         with self._lock:
             conn = self._conns.pop(cid, None)
             info = self._clients.pop(cid, None)
-            for token in [t for t, s in self._sessions.items() if s["cid"] == cid]:
-                del self._sessions[token]
+            # Oturum silinmez, askıya alınır: istemci yeniden bağlanıp RESUME ile sürdürebilir
+            for session in self._sessions.values():
+                if session["cid"] == cid:
+                    session["cid"] = None
+                    session["detached_at"] = time.monotonic()
+            self._purge_unlocked()
         if conn is not None:
             try:
                 conn.close()
@@ -185,6 +210,17 @@ class ExamServer:
                 pass
         if info:
             log.info("Ayrıldı: %s:%s (#%d)", info["address"], info["port"], cid)
+
+    def _purge_unlocked(self):
+        """Süresi geçen askıdaki oturumları ve sonucu alınmayan kod denemelerini siler.
+        self._lock tutulurken çağrılır."""
+        now = time.monotonic()
+        for token in [t for t, s in self._sessions.items()
+                      if s["cid"] is None and now - s["detached_at"] > SESSION_RESUME_SECONDS]:
+            del self._sessions[token]
+        for job_id in [j for j, r in self._runs.items()
+                       if r["status"] != "running" and now - r["finished_at"] > RUN_JOB_KEEP_SECONDS]:
+            del self._runs[job_id]
 
     # ------------------------------------------------------------------
     # İstek işleme
@@ -202,7 +238,7 @@ class ExamServer:
         try:
             return p.ok_response(handler(data, request.get("token"), cid))
         except (RequestError, ValueError) as e:  # ValueError: veritabanı doğrulama hataları
-            return p.error_response(str(e))
+            return p.error_response(str(e), getattr(e, "code", None))
         except Exception:
             log.exception("İstek işlenirken beklenmeyen hata")
             return p.error_response("Sunucuda beklenmeyen bir hata oluştu.")
@@ -219,7 +255,7 @@ class ExamServer:
         with self._lock:
             session = self._sessions.get(token) if isinstance(token, str) else None
         if session is None or session["cid"] != cid:
-            raise RequestError("Oturum geçersiz, lütfen tekrar giriş yap.")
+            raise RequestError("Oturum geçersiz, lütfen tekrar giriş yap.", p.ERR_SESSION)
         return session
 
     def _require_student(self, token, cid):
@@ -246,11 +282,32 @@ class ExamServer:
         with self._lock:
             for old in [t for t, s in self._sessions.items() if s["cid"] == cid]:
                 del self._sessions[old]
-            self._sessions[new_token] = {"user": user, "cid": cid}
+            self._sessions[new_token] = {"user": user, "cid": cid, "detached_at": None}
             if cid in self._clients:
                 self._clients[cid]["username"] = user["username"]
         log.info("Giriş: %s (#%d)", user["username"], cid)
         return {"user": user, "token": new_token}
+
+    def _h_resume(self, data, token, cid):
+        """Bağlantı koptuktan sonra yeni bağlantıda aynı oturumu sürdürür. Eski bağlantı
+        hâlâ açık görünüyorsa (WiFi kopunca sunucu bunu hemen fark etmeyebilir) oturum yeni
+        bağlantıya taşınır, eski bağlantı artık bu token'ı kullanamaz."""
+        with self._lock:
+            self._purge_unlocked()
+            session = self._sessions.get(token) if isinstance(token, str) else None
+            if session is None:
+                raise RequestError("Oturumun sona erdi, lütfen tekrar giriş yap.", p.ERR_SESSION)
+            for old in [t for t, s in self._sessions.items() if s["cid"] == cid and t != token]:
+                del self._sessions[old]
+            old_cid = session["cid"]
+            session["cid"] = cid
+            session["detached_at"] = None
+            if old_cid in self._clients:
+                self._clients[old_cid]["username"] = None
+            if cid in self._clients:
+                self._clients[cid]["username"] = session["user"]["username"]
+        log.info("Oturum sürdürüldü: %s (#%d)", session["user"]["username"], cid)
+        return {"user": session["user"]}
 
     def _h_register(self, data, token, cid):
         class_name = data.get("class_name")
@@ -279,7 +336,7 @@ class ExamServer:
 
     def _h_logout(self, data, token, cid):
         with self._lock:
-            for t in [t for t, s in self._sessions.items() if s["cid"] == cid]:
+            for t in [t for t, s in self._sessions.items() if s["cid"] == cid or t == token]:
                 del self._sessions[t]
             if cid in self._clients:
                 self._clients[cid]["username"] = None
@@ -328,9 +385,11 @@ class ExamServer:
         return {"submitted_at": result["submitted_at"]}
 
     def _h_run_code(self, data, token, cid):
-        """Öğrencinin kodunu derler ve testlerle çalıştırır. Gönderim sayılmaz, puan etkilenmez.
-        Yanıt yalnızca derleme sonucu ve test geçti/kaldı bilgisidir; gizli testlerin
-        girdisi/beklenen çıktısı ve karmaşıklık sonuçları öğrenciye dönmez."""
+        """Öğrencinin kod denemesini (derle + testlerle çalıştır) arka planda BAŞLATIR ve
+        hemen {"job_id"} döner; sonuç RUN_RESULT ile alınır. Gönderim sayılmaz, puan etkilenmez.
+        Bir öğrencinin aynı anda tek denemesi çalışabilir. Sonuç yalnızca derleme ve test
+        geçti/kaldı bilgisidir; gizli testlerin girdisi/beklenen çıktısı ve karmaşıklık
+        sonuçları öğrenciye dönmez."""
         session = self._require_student(token, cid)
         user = session["user"]
         exam_id = data.get("exam_id")
@@ -349,16 +408,57 @@ class ExamServer:
         question = qb_db.get_question(question_id)
         tests = qb_db.get_tests(question_id)
 
+        job_id = secrets.token_hex(8)
         with self._lock:
             address = self._clients.get(cid, {}).get("address", "?")
-        with self._run_slots:
-            report = grader.evaluate(code, question, tests, analyze_complexity=False)
+            self._purge_unlocked()
+            if any(r["user_id"] == user["id"] and r["status"] == "running"
+                   for r in self._runs.values()):
+                raise RequestError("Önceki kod denemen hâlâ çalışıyor, sonucunu bekle.")
+            self._runs[job_id] = {"user_id": user["id"], "status": "running",
+                                  "result": None, "error": None, "finished_at": None}
         who = f"ogrenci={user['username']} ({user['full_name']}) | ip={address}"
-        outcome = ("derleme_hatasi" if not report["compile"]["ok"]
-                   else f"test={report['passed']}/{report['total']}")
-        self._write_submission_log("KOD_DENEME", exam_id, exam["title"], who,
-                                   f"soru=#{question_id} {outcome}")
-        return {"result": grader.student_view(report)}
+        threading.Thread(
+            target=self._run_job,
+            args=(job_id, code, question, tests, exam_id, exam["title"], question_id, who),
+            daemon=True, name=f"run-{job_id}",
+        ).start()
+        return {"job_id": job_id}
+
+    def _run_job(self, job_id, code, question, tests, exam_id, title, question_id, who):
+        result = error = None
+        try:
+            with self._run_slots:
+                report = grader.evaluate(code, question, tests, analyze_complexity=False)
+            result = grader.student_view(report)
+            outcome = ("derleme_hatasi" if not report["compile"]["ok"]
+                       else f"test={report['passed']}/{report['total']}")
+            self._write_submission_log("KOD_DENEME", exam_id, title, who,
+                                       f"soru=#{question_id} {outcome}")
+        except Exception:
+            log.exception("Kod denemesi çalıştırılamadı")
+            error = "Kod denemesi sunucuda çalıştırılamadı. Tekrar dene."
+        with self._lock:
+            job = self._runs.get(job_id)
+            if job is not None:
+                job.update(status="error" if error else "done", result=result, error=error,
+                           finished_at=time.monotonic())
+
+    def _h_run_result(self, data, token, cid):
+        """Kod denemesinin durumu: {"status": "running"} ya da {"status": "done", "result"}.
+        Sonuç bir kez alınınca silinir. Öğrenci yalnızca kendi denemesini sorabilir."""
+        session = self._require_student(token, cid)
+        job_id = data.get("job_id")
+        with self._lock:
+            job = self._runs.get(job_id) if isinstance(job_id, str) else None
+            if job is None or job["user_id"] != session["user"]["id"]:
+                raise RequestError("Kod denemesi bulunamadı, tekrar dene.")
+            if job["status"] == "running":
+                return {"status": "running"}
+            del self._runs[job_id]
+        if job["error"]:
+            raise RequestError(job["error"])
+        return {"status": "done", "result": job["result"]}
 
     def _on_code_graded(self, answer_id, job, report, breakdown, error):
         """Arka plan değerlendirmesi bitince logs/submissions.log dosyasına bir satır yazar."""

@@ -7,7 +7,7 @@ Mesaj biçimi (TCP üzerinde):
 
 İstek :  {"type": "login", "data": {...}, "token": "..." veya null}
 Yanıt :  {"ok": true,  "data": {...}}
-         {"ok": false, "error": "Kullanıcıya gösterilebilir hata metni"}
+         {"ok": false, "error": "Kullanıcıya gösterilebilir hata metni", "code": "..." (isteğe bağlı)}
 
 Uzunluk başlığı sayesinde TCP'nin akış yapısında mesaj sınırları karışmaz.
 """
@@ -27,7 +27,13 @@ LOGOUT = "logout"
 LIST_EXAMS = "list_exams"   # öğrenci: şu an açık sınavlar
 GET_EXAM = "get_exam"       # öğrenci: bir sınavın soruları (cevap anahtarsız)
 SUBMIT_EXAM = "submit_exam"  # öğrenci: cevapları gönder
-RUN_CODE = "run_code"       # öğrenci: C kodunu derle + örnek/gizli testlerle çalıştır (gönderim değil)
+RUN_CODE = "run_code"       # öğrenci: C kodu denemesini BAŞLATIR (gönderim değil), job_id döner
+RUN_RESULT = "run_result"   # öğrenci: başlatılan kod denemesinin durumu/sonucu (job_id ile)
+RESUME = "resume"           # bağlantı koptuktan sonra yeni bağlantıda aynı oturumu sürdür
+
+# Hata kodları (istemcinin hatayı mesaj metnine bakmadan tanıması için)
+ERR_ALREADY_SUBMITTED = "already_submitted"
+ERR_SESSION = "session"
 
 _HEADER = struct.Struct("!I")
 
@@ -40,8 +46,11 @@ def ok_response(data=None):
     return {"ok": True, "data": data or {}}
 
 
-def error_response(message):
-    return {"ok": False, "error": message}
+def error_response(message, code=None):
+    response = {"ok": False, "error": message}
+    if code:
+        response["code"] = code
+    return response
 
 
 def send_message(sock, obj):

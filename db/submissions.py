@@ -40,6 +40,12 @@ MAX_ANSWER_LENGTH = 5000
 MAX_CODE_LENGTH = 20000
 
 
+class AlreadySubmittedError(ValueError):
+    """Öğrenci bu sınava daha önce cevap göndermiş. Sunucu bunu ayrı bir hata koduyla iletir:
+    bağlantı kopup gönderim tekrar denendiğinde istemci, ilk denemenin aslında ulaştığını anlar."""
+    code = "already_submitted"
+
+
 # --------------------------------------------------------------------------
 # Otomatik puanlama (yalnızca çoktan seçmeli) ve ipucu
 # --------------------------------------------------------------------------
@@ -187,7 +193,7 @@ def submit_exam(exam_id, student_id, answers, now=None):
                 (exam_id, student_id, submitted_at, total),
             )
         except sqlite3.IntegrityError:
-            raise ValueError("Bu sınava zaten cevap gönderdin.")
+            raise AlreadySubmittedError("Bu sınava zaten cevap gönderdin.")
         code_answer_ids = []
         for question_id, given, score, correct, graded, status in rows:
             ans = conn.execute(

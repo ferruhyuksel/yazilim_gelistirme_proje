@@ -72,6 +72,14 @@ Python 3 + PySide6 + SQLite + socket/threading + JSON + C derleyici (gcc / clang
   durum Lock ile korunur.
 - Güvenlik duvarı: sınıfta 5050/tcp engellenirse Linux'ta "sudo ufw allow 5050/tcp", Windows'ta
   5050 TCP gelen kuralı açılmalıdır.
+- Ağ dayanıklılığı: bağlantı koparsa oturum sunucuda askıya alınır (12 saat), istemci sonraki
+  istekte kendiliğinden yeniden bağlanıp RESUME ile oturumu sürdürür. Kod denemesi (RUN_CODE)
+  arka planda çalışır, istemci sonucu RUN_RESULT ile sorar; böylece uzun bir deneme sınav
+  gönderimini bekletmez. Tekrar gönderimde sunucu 'already_submitted' kodu döner, istemci
+  ilk denemenin ulaştığını anlar. Test: python -m server.test_server_resume
+- Bellek analizi: yavaş (ör. O(n²)) kod süre sınırına erken takıldığında bellek, kısa süre
+  sınırlı ek koşularla daha büyük girdilerde ölçülür (süre dolunca süreç öldürülür, o ana
+  kadarki en yüksek bellek alınır). Bu noktalar yalnızca yer karmaşıklığında kullanılır.
 - Bilinen sınırlar: aynı kullanıcının iki bilgisayardan eşzamanlı girişi engellenmiyor, giriş
   denemesi sınırlaması yok, sınavlar tüm öğrencilere gider (sınıf filtresi raporlamada yapılır),
   öğrenci C kodu eğitmen bilgisayarında işletim sistemi yetkisiyle çalışır (tam sandbox değil).

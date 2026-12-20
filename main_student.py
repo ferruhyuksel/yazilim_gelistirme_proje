@@ -30,6 +30,9 @@ class StudentController:
         self.service = NetworkAuthService(self.client)
         self.exam_service = NetworkExamService(self.client)
         self.session = Session()
+        # kullanıcı id -> {sınav id -> {soru id: cevap}}: çıkış yapıp tekrar girilse de
+        # (ör. bağlantı koptu, oturum yenilenemedi) uygulama açık kaldıkça cevaplar kaybolmaz
+        self.saved_answers = {}
         self.connect_window = None
         self.login_window = None
         self.panel = None
@@ -81,7 +84,8 @@ class StudentController:
 
         self.session.start(user, token=self.client.token)
         self.panel = StudentPanel(self.service, self.session.user,
-                                  exam_service=self.exam_service)
+                                  exam_service=self.exam_service,
+                                  saved_answers=self.saved_answers.setdefault(user["id"], {}))
         self.panel.logout_requested.connect(self.on_logout)
         self.panel.show()
         self.login_window.close()
@@ -96,12 +100,20 @@ class StudentController:
         old_panel.close()
 
 
-def main():
-    app = QApplication(sys.argv)
-    app.setStyleSheet(STYLESHEET)
+def start(app):
+    """Öğrenci uygulamasını mevcut QApplication içinde başlatır (app.py de kullanır)."""
     controller = StudentController()
     app.aboutToQuit.connect(controller.client.close)
     controller.show_connect()
+    return controller
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyleSheet(STYLESHEET)
+    from ui.branding import app_icon
+    app.setWindowIcon(app_icon())
+    controller = start(app)  # noqa: F841  (pencere açık kaldıkça yaşamalı)
     sys.exit(app.exec())
 
 

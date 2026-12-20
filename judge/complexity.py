@@ -8,6 +8,12 @@ Yöntem: öğrenci programı giderek büyüyen girdi boyutlarıyla (n = başlang
 fonksiyonlarına (1, log n, n, n log n, n², n³) logaritmik ölçekte uydurulur, en küçük
 hatalı aday seçilir (hatalar yakınsa DAHA BASİT sınıf tercih edilir).
 
+Bellek için ek ölçüm: yavaş (ör. O(n²)) bir program süre sınırına erken takıldığından küçük
+girdilerde kalır ve O(n) bellek bile ölçüm eşiğini geçemez. Bu durumda büyütme bellek için
+sürdürülür: program kısa bir süre sınırıyla çalıştırılır, süre dolunca öldürülür ve o ana kadarki
+en yüksek bellek kaydedilir (girdiyi okuyup belleği ayırmak genelde ilk milisaniyelerde olur).
+Bu noktalar yalnızca yer karmaşıklığında kullanılır, süre hesabına girmez.
+
 Sınırlar (rapor için): ölçüm bir tahmindir. Çok hızlı programlar ölçüm gürültüsünün
 altında kalır ve "O(1)" raporlanır (O(1) ile O(log n) ayırt edilemez). Süre ölçümü
 bilgisayarın o anki yüküne duyarlıdır.
@@ -23,7 +29,7 @@ from common.complexity_labels import (  # noqa: F401  (başka modüller buradan 
     CLASSES, KIND_ARRAY, KIND_LABELS, KIND_N, KIND_NONE, KIND_STRING, SIZE_KINDS,
     match_score, normalize_label, rank,
 )
-from judge.runner import STATUS_OK, run_program
+from judge.runner import STATUS_OK, STATUS_TIMEOUT, run_program
 
 _START = {KIND_N: 16, KIND_ARRAY: 256, KIND_STRING: 256}
 _CAP = {KIND_N: 2 ** 30, KIND_ARRAY: 2 ** 20, KIND_STRING: 2 ** 20}
@@ -33,6 +39,9 @@ STOP_AFTER_MS = 700.0     # net süre bunu aşınca büyütmeyi bırak
 TOTAL_BUDGET_S = 30.0     # bir analiz için toplam süre bütçesi
 TIME_FLOOR_MS = 4.0       # bunun altındaki net süreler gürültü sayılır
 MEM_FLOOR_KB = 128.0      # bunun altındaki net bellek farkı gürültü sayılır
+MEM_PROBE_TIMEOUT = 1.0   # ek bellek ölçümünde bir koşunun süre sınırı (sn)
+MEM_PROBE_MAX_RUNS = 6    # ek bellek ölçümünde en fazla koşu sayısı
+MEM_PROBE_TARGET_KB = 8 * 1024   # net bellek bu kadarı geçince ek ölçüm yeterli
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +78,7 @@ def make_input(kind, n):
 class Measurement:
     kind: str
     points: list = field(default_factory=list)   # [(n, süre_ms, bellek_kb)]
+    mem_points: list = field(default_factory=list)   # yalnızca bellek için ek ölçüm [(n, bellek_kb)]
     base_ms: float = 0.0
     base_kb: float = 0.0
     noise_ms: float = 0.0
@@ -134,7 +144,31 @@ def measure(exe_path, kind, budget_s=TOTAL_BUDGET_S, progress=None):
         n *= 4 if net < 2.0 else 2
     else:
         result.stopped = "En büyük girdi boyutuna ulaşıldı."
+        return result
+
+    if result.points:
+        # ek ölçüm için kısa bir ek süre: zaman bütçesi dolduğu için de bellek ölçülemeyebilir
+        _probe_memory(exe_path, kind, result, n, cap,
+                      max(deadline, time.perf_counter()) + MEM_PROBE_MAX_RUNS * MEM_PROBE_TIMEOUT)
     return result
+
+
+def _probe_memory(exe_path, kind, result, n, cap, deadline):
+    """Süre yüzünden büyütme erken durduysa bellek ölçümünü daha büyük girdilerle sürdürür.
+    Koşu süre sınırında öldürülebilir; o ana kadarki en yüksek bellek kaydedilir."""
+    if max(kb for _, _, kb in result.points) - result.base_kb >= MEM_PROBE_TARGET_KB:
+        return   # bellek zaten yeterince büyüdü, ek ölçüme gerek yok
+    n = max(n, result.points[-1][0] * 2)
+    runs = 0
+    while n <= cap and runs < MEM_PROBE_MAX_RUNS and time.perf_counter() < deadline:
+        r = run_program(exe_path, make_input(kind, n), timeout=MEM_PROBE_TIMEOUT)
+        runs += 1
+        if r.status not in (STATUS_OK, STATUS_TIMEOUT):
+            break   # bellek sınırı ya da çökme: bu boyuttan sonrası ölçülemez
+        result.mem_points.append((n, r.peak_kb))
+        if r.peak_kb - result.base_kb >= MEM_PROBE_TARGET_KB:
+            break
+        n *= 2
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +237,8 @@ def analyze(measurement):
                     for (n, t, _), (_, net) in zip(m.points, t_points)],
     }
 
-    m_points = [(n, max(0.0, kb - m.base_kb)) for n, _, kb in m.points]
+    mem_raw = [(n, kb) for n, _, kb in m.points] + list(m.mem_points)
+    m_points = [(n, max(0.0, kb - m.base_kb)) for n, kb in mem_raw]
     m_label, m_err, m_used = classify(m_points, MEM_FLOOR_KB,
                                       _models(include_nlogn=False, include_cubic=False))
     if m_label is None:
@@ -211,10 +246,14 @@ def analyze(measurement):
         m_note = "Bellek artışı ölçüm eşiğinin altında kaldı (sabit bellek)."
     else:
         m_note = f"{m_used} anlamlı ölçüm noktasına uydurma (hata {m_err:.2f})."
+    if m.mem_points:
+        m_note += (f" Süre sınırı nedeniyle bellek {len(m.mem_points)} ek koşuyla daha büyük "
+                   "girdilerde ölçüldü.")
     out["space"] = {
         "measured": m_label, "note": m_note, "floor": MEM_FLOOR_KB,
         "base": round(m.base_kb, 1),
         "samples": [{"n": n, "value": round(kb, 1), "net": round(net, 1)}
-                    for (n, _, kb), (_, net) in zip(m.points, m_points)],
+                    for (n, kb), (_, net) in zip(mem_raw, m_points)],
+        "probe_count": len(m.mem_points),
     }
     return out

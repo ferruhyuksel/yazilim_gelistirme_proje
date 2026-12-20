@@ -11,8 +11,11 @@ from pathlib import Path
 
 import bcrypt
 
-# Veritabanı dosyası proje içindeki db/ klasöründe durur (.gitignore *.db'yi dışlar)
-DB_PATH = Path(__file__).resolve().parent / "exam_system.db"
+from common.paths import db_dir
+
+# Veritabanı dosyası db/ klasöründe durur (.gitignore *.db'yi dışlar). Exe'den çalışırken
+# exe'nin yanındaki db/ klasörü kullanılır (bkz. common/paths.py).
+DB_PATH = db_dir() / "exam_system.db"
 
 # Rol sabitleri (diğer modüller de bunları kullanacak)
 ROLE_INSTRUCTOR = "instructor"
@@ -32,7 +35,9 @@ CREATE TABLE IF NOT EXISTS users (
     role          TEXT    NOT NULL CHECK (role IN ('instructor', 'student')),
     full_name     TEXT    NOT NULL,
     class_name    TEXT,
-    created_at    TEXT    NOT NULL DEFAULT (datetime('now', 'localtime'))
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
+    -- 1: kullanıcı bir sonraki girişte şifresini değiştirmek zorunda (varsayılan eğitmen hesabı)
+    must_change_password INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS categories (
@@ -165,6 +170,15 @@ def _migrate(conn):
         if name not in columns:
             conn.execute(f"ALTER TABLE answers ADD COLUMN {name} {ddl}")
 
+    ucolumns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    if "must_change_password" not in ucolumns:
+        conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        # Eski veritabanında varsayılan eğitmen şifresi hâlâ değiştirilmemişse zorunlu yap
+        row = conn.execute("SELECT id, password_hash FROM users WHERE username = ?",
+                           (DEFAULT_INSTRUCTOR_USERNAME,)).fetchone()
+        if row is not None and verify_password(DEFAULT_INSTRUCTOR_PASSWORD, row["password_hash"]):
+            conn.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (row["id"],))
+
     qcolumns = {row["name"] for row in conn.execute("PRAGMA table_info(questions)")}
     for name, ddl in (
         ("expected_time", "TEXT"), ("expected_space", "TEXT"), ("size_kind", "TEXT"),
@@ -187,11 +201,13 @@ def init_db():
         conn.close()
 
     if get_user_by_username(DEFAULT_INSTRUCTOR_USERNAME) is None:
+        # Herkesin bildiği varsayılan şifre: ilk girişte değiştirilmesi zorunludur
         create_user(
             DEFAULT_INSTRUCTOR_USERNAME,
             DEFAULT_INSTRUCTOR_PASSWORD,
             ROLE_INSTRUCTOR,
             "Eğitmen",
+            must_change_password=True,
         )
 
 
@@ -222,7 +238,8 @@ def verify_password(password, password_hash):
 # Kullanıcı işlemleri
 # --------------------------------------------------------------------------
 
-def create_user(username, password, role, full_name, class_name=None):
+def create_user(username, password, role, full_name, class_name=None,
+                must_change_password=False):
     """Yeni kullanıcı ekler, kullanıcı id'sini döner.
     Kullanıcı adı alınmışsa veya veri geçersizse ValueError fırlatır."""
     username = username.strip()
@@ -239,9 +256,10 @@ def create_user(username, password, role, full_name, class_name=None):
     conn = get_connection()
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, password_hash, role, full_name, class_name) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (username, hash_password(password), role, full_name, class_name),
+            "INSERT INTO users (username, password_hash, role, full_name, class_name, "
+            "must_change_password) VALUES (?, ?, ?, ?, ?, ?)",
+            (username, hash_password(password), role, full_name, class_name,
+             1 if must_change_password else 0),
         )
         conn.commit()
         return cur.lastrowid
@@ -273,12 +291,16 @@ def authenticate(username, password):
         "role": user["role"],
         "full_name": user["full_name"],
         "class_name": user["class_name"],
+        "must_change_password": bool(user["must_change_password"]),
     }
 
 
 def change_password(user_id, old_password, new_password):
-    """Eski şifre doğruysa şifreyi değiştirir. Başarılıysa True döner."""
+    """Eski şifre doğruysa şifreyi değiştirir ve 'değiştirmek zorunda' bayrağını kaldırır.
+    Başarılıysa True döner. Yeni şifre eskisiyle aynıysa ValueError."""
     _validate_password(new_password)
+    if new_password == old_password:
+        raise ValueError("Yeni şifre mevcut şifreyle aynı olamaz.")
     conn = get_connection()
     try:
         row = conn.execute(
@@ -287,7 +309,7 @@ def change_password(user_id, old_password, new_password):
         if row is None or not verify_password(old_password, row["password_hash"]):
             return False
         conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
             (hash_password(new_password), user_id),
         )
         conn.commit()

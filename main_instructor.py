@@ -10,12 +10,13 @@ Akış: giriş (yalnızca eğitmen) -> sunucu başlar -> eğitmen paneli -> çı
 import logging
 import sys
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 from common.protocol import DEFAULT_PORT
 from db import database as db
 from server.server import ExamServer
 from ui.auth_service import LocalAuthService
+from ui.change_password_dialog import ChangePasswordDialog
 from ui.login_window import LoginWindow
 from ui.message_box import show_error
 from ui.panels import InstructorPanel
@@ -45,6 +46,12 @@ class InstructorController:
                 "Öğrenciler öğrenci uygulamasını kullanmalı.",
             )
             return
+
+        if user.get("must_change_password"):
+            dialog = ChangePasswordDialog(self.service, user["id"], self.login_window, forced=True)
+            if dialog.exec() != QDialog.Accepted:
+                return   # şifre değiştirilmeden panel açılmaz, giriş ekranında kalınır
+            user = dict(user, must_change_password=False)
 
         server = ExamServer()
         try:
@@ -79,6 +86,15 @@ class InstructorController:
             self.server = None
 
 
+def start(app):
+    """Eğitmen uygulamasını mevcut QApplication içinde başlatır (app.py de kullanır).
+    Dönen controller, uygulama açık kaldıkça referansı tutulmalıdır."""
+    controller = InstructorController()
+    app.aboutToQuit.connect(controller.shutdown)
+    controller.show_login()
+    return controller
+
+
 def main():
     logging.basicConfig(
         level=logging.INFO,
@@ -87,9 +103,9 @@ def main():
     )
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
-    controller = InstructorController()
-    app.aboutToQuit.connect(controller.shutdown)
-    controller.show_login()
+    from ui.branding import app_icon
+    app.setWindowIcon(app_icon())
+    controller = start(app)  # noqa: F841  (pencere açık kaldıkça yaşamalı)
     sys.exit(app.exec())
 
 

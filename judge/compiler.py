@@ -11,16 +11,32 @@ Derleme çıktısı (hata mesajları) öğrenciye gösterilebilsin diye çalış
 temizlenip satır numaralı hâliyle döner.
 """
 
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-COMPILE_TIMEOUT = 60          # sn (zig'in ilk derlemesi önbelleği kurarken uzun sürebilir)
+from common.paths import is_frozen
+
+log = logging.getLogger("sinav.compiler")
+
+# zig cc, bir klasörde İLK kez program bağlarken C kütüphanesini (libc) derleyip önbelleğe alır;
+# bu yavaş bilgisayarda bir dakikayı geçebilir. Bu yüzden süre sınırı geniş tutulur ve eğitmen
+# uygulaması açılırken warm_up() önbelleği arka planda hazırlar (ilk öğrenci beklemesin).
+COMPILE_TIMEOUT = 180         # sn
+# zig, yeni kurulmuş/kopyalanmış bir klasörde nadiren kendi önbelleğine erişemeyip
+# ("checking cache failed: manifest_create Unexpected") hata verebiliyor. Bu iç hatalarda
+# derleme kendiliğinden bu kadar kez yeniden denenir (öğrenci kodundaki hatalar denenmez).
+ZIG_CACHE_RETRIES = 2
+_ZIG_CACHE_ERRORS = ("checking cache failed", "manifest_create", "sub-compilation of",
+                     "unable to create compilation", "FileBusy", "AccessDenied")
 MAX_SOURCE_CHARS = 20000
 MAX_ERROR_CHARS = 4000
 STACK_BYTES = 256 * 1024 * 1024   # özyinelemeli çözümler için büyük yığın
@@ -84,6 +100,16 @@ def _venv_candidates():
             yield str(p)
 
 
+def _bundled_zig():
+    """ziglang paketinin içindeki zig çalıştırılabilir dosyası (exe paketine de dahil edilir)."""
+    try:
+        import ziglang
+    except ImportError:
+        return None
+    exe = Path(ziglang.__file__).resolve().parent / ("zig.exe" if os.name == "nt" else "zig")
+    return str(exe) if exe.exists() else None
+
+
 def _find_msvc():
     """Windows'ta kurulu Visual Studio MSVC (cl.exe) derleyicisini ve ortamını bulur."""
     if os.name != "nt":
@@ -144,8 +170,14 @@ def find_compiler(refresh=False):
         path = shutil.which(name)
         if path:
             candidates.append([path])
-    for python in dict.fromkeys([sys.executable, *_venv_candidates()]):
-        candidates.append([python, "-m", "ziglang", "cc"])
+    zig = _bundled_zig()
+    if zig:
+        candidates.append([zig, "cc"])
+    if not is_frozen():
+        # Exe içinde sys.executable uygulamanın kendisidir; "-m ziglang" ile çağırmak
+        # derleyici yerine uygulamayı yeniden açardı. Orada yalnızca paketteki zig kullanılır.
+        for python in dict.fromkeys([sys.executable, *_venv_candidates()]):
+            candidates.append([python, "-m", "ziglang", "cc"])
 
     for command in candidates:
         if _works(command):
@@ -214,31 +246,79 @@ def compile_c(source, workdir):
         cmd = info.command + flags + [str(src), "-o", str(exe)]
         if info.family != "tcc":
             cmd.append("-lm")
-        if info.family == "gcc" and os.name == "nt":
+        if info.family in ("gcc", "zig") and os.name == "nt":
+            # zig cc yeni sürümlerde MSVC tarzı "/STACK:" kabul etmiyor, GNU biçimi her ikisinde çalışır
             cmd.append(f"-Wl,--stack,{STACK_BYTES}")
-        elif info.family == "zig" and os.name == "nt":
-            cmd.append(f"-Wl,/STACK:{STACK_BYTES}")
 
     started = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, timeout=COMPILE_TIMEOUT, cwd=str(workdir),
-            env=info.env, creationflags=_CREATE_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired:
-        return CompileResult(ok=False, compiler=info.name, errors="Derleme zaman aşımına uğradı.",
-                             ms=int((time.perf_counter() - started) * 1000))
-    except OSError as e:
-        return CompileResult(ok=False, compiler=info.name, errors=f"Derleyici çalıştırılamadı: {e}")
+    for attempt in range(1 + ZIG_CACHE_RETRIES):
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, timeout=COMPILE_TIMEOUT, cwd=str(workdir),
+                env=info.env, creationflags=_CREATE_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired:
+            return CompileResult(ok=False, compiler=info.name, errors="Derleme zaman aşımına uğradı.",
+                                 ms=int((time.perf_counter() - started) * 1000))
+        except OSError as e:
+            return CompileResult(ok=False, compiler=info.name, errors=f"Derleyici çalıştırılamadı: {e}")
+        raw = proc.stderr + proc.stdout
+        try:
+            output = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            output = raw.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
+        # zig'in kendi önbellek hatası (dosya kilidi, antivirüs taraması...) öğrencinin suçu
+        # değildir: kısa bir beklemeden sonra derleme yeniden denenir.
+        if (proc.returncode != 0 and info.family == "zig" and attempt < ZIG_CACHE_RETRIES
+                and any(marker in output for marker in _ZIG_CACHE_ERRORS)):
+            log.warning("zig önbellek hatası, derleme yeniden deneniyor: %s", output.strip()[:200])
+            time.sleep(1.0 + attempt)
+            continue
+        break
 
     ms = int((time.perf_counter() - started) * 1000)
-    raw = proc.stderr + proc.stdout
-    try:
-        output = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        output = raw.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
     cleaned = _clean_errors(output, workdir, src.name)
     if proc.returncode != 0 or not exe.exists():
         return CompileResult(ok=False, compiler=info.name, errors=cleaned or "Derleme başarısız.",
                              ms=ms)
     return CompileResult(ok=True, exe_path=str(exe), compiler=info.name, ms=ms, warnings=cleaned)
+
+
+# ---------------------------------------------------------------------------
+# Önbellek ısıtma
+# ---------------------------------------------------------------------------
+
+_WARM_SOURCE = "#include <stdio.h>\n#include <math.h>\nint main(void) { printf(\"%d\\n\", (int)sqrt(4.0)); return 0; }\n"
+_warm = {"started": False, "done": False, "ok": None, "ms": 0}
+_warm_lock = threading.Lock()
+
+
+def warm_up(background=True):
+    """Derleyicinin önbelleğini hazırlamak için küçük bir programı derleyip bağlar.
+    Süreç başına bir kez çalışır. background=True ise hemen döner (iş parçacığında çalışır)."""
+    with _warm_lock:
+        if _warm["started"]:
+            return
+        _warm["started"] = True
+
+    def run():
+        workdir = tempfile.mkdtemp(prefix="sinav_isitma_")
+        try:
+            result = compile_c(_WARM_SOURCE, workdir)
+            _warm.update(ok=result.ok, ms=result.ms)
+            log.info("Derleyici önbelleği hazırlandı (%s, %d ms)", "ok" if result.ok else "HATA", result.ms)
+        except Exception:  # noqa: BLE001  ısıtma başarısızsa ilk derleme sadece yavaş olur
+            log.exception("Derleyici önbelleği hazırlanamadı")
+        finally:
+            _warm["done"] = True
+            shutil.rmtree(workdir, ignore_errors=True)
+
+    if background:
+        threading.Thread(target=run, daemon=True, name="compiler-warmup").start()
+    else:
+        run()
+
+
+def warm_up_status():
+    """Arayüz için: {'started', 'done', 'ok', 'ms'}"""
+    return dict(_warm)

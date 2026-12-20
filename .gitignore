@@ -5,3 +5,8 @@ __pycache__/
 *.db
 logs/*.log
 .vscode/
+build/
+dist/
+SinavSistemi.exe
+SinavSistemi_dosyalari/
+logs/*.txt

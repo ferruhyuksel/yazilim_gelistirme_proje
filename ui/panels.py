@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from common.net_utils import get_local_ip
+from ui.branding import UNIVERSITY, logo_label
 from ui.change_password_dialog import ChangePasswordDialog
 from ui.formatting import format_remaining
 from ui.message_box import show_error, show_info
@@ -59,6 +60,12 @@ class BasePanel(QMainWindow):
 
         app_name = QLabel("Sınav Sistemi")
         app_name.setObjectName("appName")
+        uni = QLabel(UNIVERSITY)
+        uni.setObjectName("appSubName")
+        brand_text = QVBoxLayout()
+        brand_text.setSpacing(0)
+        brand_text.addWidget(app_name)
+        brand_text.addWidget(uni)
 
         name = QLabel(self.user["full_name"])
         name.setObjectName("userName")
@@ -81,7 +88,8 @@ class BasePanel(QMainWindow):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(28, 14, 28, 14)
         layout.setSpacing(14)
-        layout.addWidget(app_name)
+        layout.addWidget(logo_label(48))
+        layout.addLayout(brand_text)
         layout.addStretch()
         layout.addLayout(info)
         layout.addSpacing(8)
@@ -173,12 +181,14 @@ class InstructorPanel(BasePanel):
 
         from judge.compiler import describe as describe_compiler
         cc = describe_compiler()
+        self._compiler_name = cc
         compiler_label = QLabel(
             f"C derleyicisi: {cc}" if cc else
             "C derleyicisi bulunamadı (C kodlama soruları için gcc veya 'pip install ziglang' gerekli)"
         )
         compiler_label.setObjectName("statusOk" if cc else "errorText")
         compiler_label.setWordWrap(True)
+        self.compiler_label = compiler_label
 
         self.clients_title = QLabel("Bağlı istemciler (0)")
         self.clients_title.setObjectName("sectionTitle")
@@ -211,7 +221,24 @@ class InstructorPanel(BasePanel):
         self._refresh_clients()
         return card
 
+    def _refresh_compiler(self):
+        """Derleyici önbelleği hazırlanırken bunu gösterir (ilk açılışta bir dakika sürebilir)."""
+        if not self._compiler_name:
+            return
+        from judge.compiler import warm_up_status
+        status = warm_up_status()
+        if status["started"] and not status["done"]:
+            text = (f"C derleyicisi: {self._compiler_name} — ilk kullanım için hazırlanıyor... "
+                    "(bu sırada yapılan ilk derleme biraz uzun sürebilir)")
+        elif status["done"] and status["ok"] is False:
+            text = f"C derleyicisi: {self._compiler_name} — deneme derlemesi başarısız, logs/app.log'a bakın"
+        else:
+            text = f"C derleyicisi: {self._compiler_name} — hazır"
+        if self.compiler_label.text() != text:
+            self.compiler_label.setText(text)
+
     def _refresh_clients(self):
+        self._refresh_compiler()
         clients = self.server.get_clients()
         self.clients_title.setText(f"Bağlı istemciler ({len(clients)})")
         self.table.setRowCount(len(clients))
@@ -227,6 +254,10 @@ class StudentPanel(BasePanel):
     HINT = "Eğitmenin yayınladığı sınavlar aşağıda görünür. Bir sınavı seçip \"Sınava gir\" de."
 
     POLL_INTERVAL_MS = 3000
+
+    def __init__(self, service, user, exam_service=None, saved_answers=None):
+        self._answers_store = saved_answers if saved_answers is not None else {}
+        super().__init__(service, user, exam_service=exam_service)
 
     def _extra_widgets(self):
         if self.exam_service is None:
@@ -290,7 +321,9 @@ class StudentPanel(BasePanel):
         self._visible_ids = []
         self._selected_exam_id = None
         self._dialog_open = False
-        self._saved_answers = {}   # sınav id -> {soru id: cevap}; pencere kapanıp açılırsa korunur
+        # sınav id -> {soru id: cevap}; pencere kapanıp açılırsa (ve uygulama açık kaldıkça
+        # çıkış yapıp tekrar girilirse) korunur. Sözlüğü StudentController saklar.
+        self._saved_answers = self._answers_store
         self._fetched_at = time.monotonic()
         # Sınavlar sunucudan birkaç saniyede bir sorulur (polling). Kalan süre iki
         # sorgu arasında yerel saatle geriye sayılır, her sorguda sunucu değeriyle düzeltilir.
@@ -312,13 +345,14 @@ class StudentPanel(BasePanel):
         try:
             exams = self.exam_service.list_exams()
         except ServiceError as e:
+            # Bağlantı koptuysa sorgulamaya devam edilir: istemci her denemede kendiliğinden
+            # yeniden bağlanıp oturumu sürdürmeye çalışır, bağlantı gelince liste geri gelir.
             self.error_label.setText(
-                f"{e}. Çıkış yapıp sunucuyu değiştirerek yeniden bağlanabilirsin."
-                if e.connection_lost else str(e))
+                "Sunucuyla bağlantı koptu, yeniden bağlanmaya çalışılıyor... "
+                "(Uzun sürerse eğitmen bilgisayarının açık olduğunu ve aynı ağda olduğunu "
+                "kontrol et.)" if e.connection_lost else str(e))
             self.error_label.show()
             if e.connection_lost:
-                self._poll_timer.stop()
-                self._tick_timer.stop()
                 self._exams = []
                 self._render()
             return

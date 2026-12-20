@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from client.network_exam_service import ServiceError
+from common.protocol import ERR_ALREADY_SUBMITTED as ALREADY_SUBMITTED
+from ui.branding import logo_label
 from ui.code_widgets import CodeEdit, TestResultsWidget
 from ui.formatting import format_remaining
 from ui.message_box import ask_confirm, show_error, show_info
@@ -107,6 +109,7 @@ class ExamTakingDialog(QDialog):
         self.index = 0
         self.submitted = False
         self._submitting = False
+        self._retry_at = 0.0        # otomatik gönderim bağlantı yüzünden başarısızsa tekrar zamanı
         self._force_close = False
         self._remaining0 = exam["remaining_seconds"]
         self._fetched_at = time.monotonic()
@@ -162,6 +165,7 @@ class ExamTakingDialog(QDialog):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(28, 12, 28, 12)
         layout.setSpacing(20)
+        layout.addWidget(logo_label(44))
         layout.addWidget(title)
         layout.addStretch()
         layout.addWidget(self.progress_label)
@@ -420,7 +424,8 @@ class ExamTakingDialog(QDialog):
         if w:
             w["run"].setEnabled(True)
             w["results"].show_message(
-                message + (" Cevapların bu pencerede duruyor." if connection_lost else ""))
+                message + (" Cevapların bu pencerede duruyor, birkaç saniye sonra tekrar dene."
+                           if connection_lost else ""))
 
     def _choose(self, option_index):
         q = self.questions[self.index]
@@ -492,6 +497,10 @@ class ExamTakingDialog(QDialog):
     def _submit(self, auto):
         if self._submitting or self.submitted:
             return
+        if auto and time.monotonic() < self._retry_at:
+            return   # otomatik gönderim bağlantı bekliyor, birazdan tekrar denenecek
+        # _submitting, hata penceresi açıkken de True kalır: pencere açıkken çalışan sayaç
+        # gönderimi tekrar tetikleyip üst üste hata pencereleri açmasın.
         self._submitting = True
         self.submit_btn.setEnabled(False)
         if auto:
@@ -500,24 +509,40 @@ class ExamTakingDialog(QDialog):
         try:
             self.service.submit_exam(self.exam["id"], payload)
         except ServiceError as e:
-            self._submitting = False
-            self.submit_btn.setEnabled(True)
-            self.submit_btn.setText("Sınavı gönder")
+            if e.code == ALREADY_SUBMITTED:
+                # Önceki deneme sunucuya ulaşmış ama yanıtı bağlantı koptuğu için gelmemiş
+                self._finish_submitted(
+                    "Cevapların zaten iletilmiş",
+                    "Önceki gönderim denemen sunucuya ulaşmış, cevapların eğitmende kayıtlı.")
+                return
+            if e.connection_lost and auto:
+                # Süre doldu ama bağlantı yok: pencere açmadan birkaç saniyede bir tekrar dene
+                self._retry_at = time.monotonic() + 2.0
+                self.submit_btn.setText("Bağlantı bekleniyor, tekrar deneniyor...")
+                self._submitting = False
+                return
             if e.connection_lost:
                 show_error(self, "Bağlantı koptu",
-                           f"Cevapların gönderilemedi: {e}\n\nEğitmene haber ver. "
-                           "Bu pencere açık kaldığı sürece cevapların burada duruyor.")
+                           f"Cevapların gönderilemedi: {e}\n\nBirkaç saniye sonra tekrar "
+                           "\"Sınavı gönder\"e bas; uygulama sunucuya kendiliğinden yeniden "
+                           "bağlanır. Bu pencere açık kaldığı sürece cevapların burada duruyor.")
+                self.submit_btn.setText("Sınavı gönder")
+                self.submit_btn.setEnabled(True)
+                self._submitting = False
             else:
                 show_error(self, "Cevaplar kabul edilmedi", str(e))
+                self._submitting = False
                 self._close_now()
             return
-        self.submitted = True
-        self._timer.stop()
-        show_info(
-            self,
+        self._finish_submitted(
             "Süre doldu, cevapların gönderildi" if auto else "Cevapların gönderildi",
-            "Cevapların eğitmene iletildi. Sonuçları eğitmen açıklayacak.",
-        )
+            "Cevapların eğitmene iletildi. Sonuçları eğitmen açıklayacak.")
+
+    def _finish_submitted(self, title, text):
+        self.submitted = True
+        self._submitting = False
+        self._timer.stop()
+        show_info(self, title, text)
         self._close_now()
 
     def _close_now(self):

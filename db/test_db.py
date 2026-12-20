@@ -65,6 +65,18 @@ def main():
         assert d.authenticate("ogr1", "yeni1234") is not None
         print("[OK] Şifre değiştirme")
 
+        # Varsayılan eğitmen ilk girişte şifresini değiştirmek zorunda
+        assert user["must_change_password"] is True and student["must_change_password"] is False
+        print("[OK] Varsayılan eğitmen 'şifre değiştirmeli' işaretli, öğrenci değil")
+        print("[OK] Aynı şifreye değiştirme:", expect_error(
+            d.change_password, user["id"], d.DEFAULT_INSTRUCTOR_PASSWORD, d.DEFAULT_INSTRUCTOR_PASSWORD))
+        assert d.change_password(user["id"], d.DEFAULT_INSTRUCTOR_PASSWORD, "yeni_egitmen1") is True
+        changed = d.authenticate(d.DEFAULT_INSTRUCTOR_USERNAME, "yeni_egitmen1")
+        assert changed["must_change_password"] is False
+        d.init_db()   # yeniden açılış bayrağı geri koymamalı
+        assert d.authenticate(d.DEFAULT_INSTRUCTOR_USERNAME, "yeni_egitmen1")["must_change_password"] is False
+        print("[OK] Şifre değişince zorunluluk kalktı, yeniden açılışta geri gelmedi")
+
         # Şifre düz metin saklanmıyor
         row = d.get_user_by_username("ogr1")
         assert b"yeni1234" not in bytes(row["password_hash"])
@@ -99,6 +111,26 @@ def main():
         assert {"graded", "graded_at"} <= columns
         assert row["given_answer"] == "eski cevap" and row["score"] == 5 and row["graded"] == 1
         print("[OK] Eski şemalı veritabanı güncellendi, eski cevap satırı korundu (graded = 1)")
+
+    # must_change_password sütunu olmayan eski veritabanı: varsayılan şifre hâlâ duruyorsa
+    # zorunluluk işaretlenmeli, şifresi değişmiş eğitmen etkilenmemeli
+    for password, expected in ((d.DEFAULT_INSTRUCTOR_PASSWORD, True), ("degismis123", False)):
+        with tempfile.TemporaryDirectory() as tmp:
+            d.DB_PATH = Path(tmp) / "old_users.db"
+            raw = sqlite3.connect(d.DB_PATH)
+            raw.execute(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, "
+                "password_hash BLOB NOT NULL, role TEXT NOT NULL, full_name TEXT NOT NULL, "
+                "class_name TEXT, created_at TEXT)")
+            raw.execute("INSERT INTO users (username, password_hash, role, full_name) VALUES (?, ?, ?, ?)",
+                        (d.DEFAULT_INSTRUCTOR_USERNAME, d.hash_password(password),
+                         d.ROLE_INSTRUCTOR, "Eğitmen"))
+            raw.commit()
+            raw.close()
+            d.init_db()
+            got = d.authenticate(d.DEFAULT_INSTRUCTOR_USERNAME, password)["must_change_password"]
+            assert got is expected, (password, got)
+    print("[OK] Eski veritabanı: varsayılan şifreli eğitmen işaretlendi, değişmiş şifreli işaretlenmedi")
 
     print("\nTüm testler geçti.")
 
